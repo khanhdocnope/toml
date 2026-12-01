@@ -1,0 +1,1 @@
+{"error":{"code":"PRIVATE_HOST_BLOCKED","message":"Đã chặn truy cập địa chỉ mạng nội bộ / loopback.","hint":"Chỉ dùng URL công khai, hoặc bật cho phép host nội bộ trong Cài đặt.","detail":"IP bị chặn: 127.0.0.1"}}

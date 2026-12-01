@@ -1,0 +1,1 @@
+{"error":{"code":"INVALID_URL","message":"URL không hợp lệ hoặc giao thức không được hỗ trợ.","hint":"Nhập URL đầy đủ bắt đầu bằng http:// hoặc https://.","detail":"URL không hợp lệ: 'file:///etc/passwd'"}}

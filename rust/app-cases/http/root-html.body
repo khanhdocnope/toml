@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>mangadl — Trình tải Manga &amp; Webtoon</title>
+  <link rel="stylesheet" href="/static/css/app.css">
+  <link rel="icon" type="image/png" href="/static/img/app-icon.png">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('mangadl_theme') || 'system';
+        var eff = (t === 'light' || t === 'dark')
+          ? t
+          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+        document.documentElement.setAttribute('data-theme', eff);
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Fixed Top Bar -->
+    <header class="topbar">
+      <a href="#add" class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v11m0 0l-4-4m4 4l4-4M4 19h16"/>
+          </svg>
+        </span>
+        <span class="brand-name">mangadl</span>
+      </a>
+
+      <form id="resolveForm" class="topbar-form">
+        <div class="url-input-wrap">
+          <span class="url-input-icon" aria-hidden="true">
+            <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/>
+            </svg>
+          </span>
+          <input
+            type="url"
+            id="urlInput"
+            class="url-input"
+            placeholder="Dán URL truyện hoặc chapter (Ctrl+V ở bất kỳ đâu)…"
+            aria-label="URL truyện hoặc chapter"
+            autocomplete="off"
+            required
+          >
+          <span class="url-kbd" aria-hidden="true">Ctrl+V</span>
+        </div>
+        <button type="submit" id="btnResolve" class="btn btn-primary" aria-label="Phân tích">
+          <svg class="btn-resolve-icon" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M11 19a8 8 0 100-16 8 8 0 000 16z"/>
+          </svg>
+          <span class="btn-resolve-text">Phân tích</span>
+        </button>
+      </form>
+
+      <div class="topbar-status" aria-live="polite">
+        <span id="activeStatus" class="mono">Sẵn sàng</span>
+        <span class="sse-indicator" title="Trạng thái kết nối sự kiện (SSE)">
+          <span id="sseDot" class="sse-dot"></span>
+          <span id="sseText" class="sse-label">Đang kết nối…</span>
+        </span>
+      </div>
+    </header>
+
+    <!-- SSE Reconnect Banner -->
+    <div id="reconnectBanner" class="reconnect-banner hidden" role="status" aria-live="polite">
+      <span>Mất kết nối máy chủ sự kiện — đang kết nối lại và đồng bộ…</span>
+    </div>
+
+    <div class="app-body">
+      <!-- Narrow Left Sidebar -->
+      <nav class="sidebar" aria-label="Điều hướng chính">
+        <button type="button" class="nav-item active" data-view="add">
+          <span class="nav-item-label">
+            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/>
+            </svg>
+            <span class="nav-item-text">Thêm</span>
+          </span>
+        </button>
+
+        <button type="button" class="nav-item" data-view="queue">
+          <span class="nav-item-label">
+            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
+            </svg>
+            <span class="nav-item-text">Hàng đợi</span>
+          </span>
+          <span id="queueBadge" class="nav-badge hidden">0</span>
+        </button>
+
+        <button type="button" class="nav-item" data-view="library">
+          <span class="nav-item-label">
+            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/>
+            </svg>
+            <span class="nav-item-text">Đọc truyện</span>
+          </span>
+        </button>
+
+        <button type="button" class="nav-item" data-view="history">
+          <span class="nav-item-label">
+            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/>
+            </svg>
+            <span class="nav-item-text">Lịch sử</span>
+          </span>
+        </button>
+
+        <button type="button" class="nav-item" data-view="settings">
+          <span class="nav-item-label">
+            <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/>
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+            </svg>
+            <span class="nav-item-text">Cài đặt</span>
+          </span>
+        </button>
+
+        <div class="sidebar-footer">
+          <span>Công cụ yên tĩnh</span>
+        </div>
+      </nav>
+
+      <!-- Main Workspace -->
+      <main id="viewRoot" class="main-content" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="/static/js/main.js"></script>
+</body>
+</html>

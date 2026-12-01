@@ -1,0 +1,10 @@
+[request]
+method = "GET"
+path = "/api/read/..%2F..%2F/secret"
+
+[response]
+status = 404
+
+[response.headers]
+content-type = "application/json"
+vary = "Origin"

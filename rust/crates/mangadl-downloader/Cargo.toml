@@ -1,0 +1,30 @@
+[package]
+name = "mangadl-downloader"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+futures-util = "0.3"
+httpdate = "1"
+mangadl-browser = { path = "../mangadl-browser" }
+mangadl-cookies = { path = "../mangadl-cookies" }
+mangadl-core = { path = "../mangadl-core" }
+mangadl-db = { path = "../mangadl-db" }
+mangadl-extractors = { path = "../mangadl-extractors" }
+mangadl-library = { path = "../mangadl-library" }
+mangadl-media = { path = "../mangadl-media" }
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["brotli", "deflate", "gzip", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
+tokio-util = "0.7"
+url = "2"
+
+[dev-dependencies]
+axum = "0.8"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+tempfile = "3"

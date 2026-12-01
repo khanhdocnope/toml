@@ -1,0 +1,10 @@
+[request]
+method = "DELETE"
+path = "/api/cookies/missing.test"
+
+[response]
+status = 404
+
+[response.headers]
+content-type = "application/json"
+vary = "Origin"

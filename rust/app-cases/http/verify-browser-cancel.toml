@@ -1,0 +1,10 @@
+[request]
+method = "POST"
+path = "/api/cookies/verify-browser/cancel"
+
+[response]
+status = 200
+
+[response.headers]
+content-type = "application/json"
+vary = "Origin"

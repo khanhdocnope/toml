@@ -1,0 +1,27 @@
+{
+  "schema": "rust-anything/front-door@1",
+  "name": "run_record_server",
+  "commands": [],
+  "units": [],
+  "kind": "http",
+  "routes": [
+    "DELETE /api/cookies/missing.test",
+    "DELETE /api/cookies/example.test",
+    "GET /api/cookies",
+    "POST /api/cookies",
+    "GET /api/downloads/..%2F..%2Fetc%2Fpasswd",
+    "GET /api/health",
+    "DELETE /api/jobs/999999",
+    "GET /api/jobs/999999",
+    "GET /api/jobs",
+    "DELETE /api/library/nonexistent-id",
+    "GET /api/library",
+    "GET /api/read/..%2F..%2F/secret",
+    "POST /api/resolve",
+    "GET /",
+    "GET /api/settings",
+    "PUT /api/settings",
+    "POST /api/cookies/verify-browser/cancel",
+    "POST /api/cookies/verify-browser"
+  ]
+}

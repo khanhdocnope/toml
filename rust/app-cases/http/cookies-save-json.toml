@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/api/cookies"
+body = '{"domain":"example.test","content":"[{\"name\":\"sid\",\"value\":\"secret123\",\"expires\":1893456000}]"}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 200
+
+[response.headers]
+content-type = "application/json"
+vary = "Origin"

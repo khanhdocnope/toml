@@ -1,0 +1,18 @@
+version: '3.8'
+
+services:
+  webtoon-downloader:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: webtoon-manga-downloader:latest
+    container_name: webtoon-downloader
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      # Map downloads folder directly to host storage
+      - ./downloads:/app/downloads
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8000

@@ -1,0 +1,22 @@
+[package]
+name = "mangadl-browser"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+async-trait = "0.1"
+chromiumoxide = { version = "0.7", default-features = false, features = ["tokio-runtime"] }
+futures-util = "0.3"
+mangadl-cookies = { path = "../mangadl-cookies" }
+mangadl-core = { path = "../mangadl-core" }
+mangadl-extractors = { path = "../mangadl-extractors" }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["brotli", "deflate", "gzip", "rustls-tls"] }
+scraper = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio-util = "0.7"
+url = "2"

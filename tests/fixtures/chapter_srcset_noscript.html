@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Srcset &amp; Noscript Chapter</title>
+</head>
+<body>
+  <h1>Chapter 10</h1>
+  <div class="manga-viewer">
+    <img
+      src="https://img.example.test/ch10/page_01_400w.webp"
+      srcset="https://img.example.test/ch10/page_01_400w.webp 400w, https://img.example.test/ch10/page_01_800w.webp 800w, https://img.example.test/ch10/page_01_1600w.webp 1600w"
+      alt="Page 1"
+    />
+    <img
+      data-srcset="https://img.example.test/ch10/page_02_1x.png 1x, https://img.example.test/ch10/page_02_2x.png 2x"
+      src="https://img.example.test/ch10/page_02_1x.png"
+      alt="Page 2"
+    />
+    <picture>
+      <source srcset="https://img.example.test/ch10/page_03_600w.avif 600w, https://img.example.test/ch10/page_03_1400w.avif 1400w" type="image/avif" />
+      <img src="https://img.example.test/ch10/page_03_fallback.jpg" alt="Page 3" />
+    </picture>
+    <noscript>
+      <img src="https://img.example.test/ch10/page_04_1600w.jpg" alt="Page 4" />
+    </noscript>
+  </div>
+</body>
+</html>

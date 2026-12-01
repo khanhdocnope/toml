@@ -1,0 +1,35 @@
+{
+  "schema": "rust-anything/app-cases@1",
+  "name": "run_record_server",
+  "run": [
+    "python",
+    "rust/app-cases/run_record_server.py"
+  ],
+  "normalize": [
+    "timestamps",
+    "key-order"
+  ],
+  "timeout_secs": 30,
+  "http": {},
+  "recorded": [
+    "cookies-delete",
+    "cookies-delete-missing",
+    "cookies-list-empty",
+    "cookies-save-json",
+    "downloads-traversal",
+    "health",
+    "jobs-delete-missing",
+    "jobs-get-missing",
+    "jobs-list-empty",
+    "library-delete-missing",
+    "library-empty",
+    "read-traversal",
+    "resolve-invalid-scheme",
+    "resolve-ssrf-loopback",
+    "root-html",
+    "settings-get",
+    "settings-put",
+    "verify-browser-cancel",
+    "verify-browser-ssrf"
+  ]
+}

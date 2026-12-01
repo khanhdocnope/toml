@@ -1,0 +1,10 @@
+[request]
+method = "GET"
+path = "/api/downloads/..%2F..%2Fetc%2Fpasswd"
+
+[response]
+status = 403
+
+[response.headers]
+content-type = "application/json"
+vary = "Origin"

@@ -1,0 +1,10 @@
+[request]
+method = "DELETE"
+path = "/api/library/nonexistent-id"
+
+[response]
+status = 404
+
+[response.headers]
+content-type = "application/json"
+vary = "Origin"

@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/api/resolve"
+body = '{"url":"file:///etc/passwd"}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 400
+
+[response.headers]
+content-type = "application/json"
+vary = "Origin"

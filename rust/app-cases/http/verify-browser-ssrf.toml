@@ -1,0 +1,14 @@
+[request]
+method = "POST"
+path = "/api/cookies/verify-browser"
+body = '{"url":"http://127.0.0.1/test"}'
+
+[request.headers]
+Content-Type = "application/json"
+
+[response]
+status = 400
+
+[response.headers]
+content-type = "application/json"
+vary = "Origin"
