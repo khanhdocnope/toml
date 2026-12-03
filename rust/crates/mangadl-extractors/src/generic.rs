@@ -1033,10 +1033,31 @@ impl GenericExtractor {
         let need_browser;
 
         if !cf_blocked {
-            let doc = Html::parse_document(&html);
-            if hint != "series"
-                && let Some(gallery_info) = detect_paged_gallery(&doc, &final_url)
-            {
+            let (gallery_opt, extracted_chapters, in_chapter_container, start_link, is_empty_shell) = {
+                let doc = Html::parse_document(&html);
+                let gallery_opt = if hint != "series" {
+                    detect_paged_gallery(&doc, &final_url)
+                } else {
+                    None
+                };
+                let (extracted_chapters, in_chapter_container) =
+                    self.extract_chapters_with_scope(&doc, &final_url);
+                let start_link = if hint != "series" && extracted_chapters.is_empty() {
+                    find_start_reading_link(&doc, &final_url)
+                } else {
+                    None
+                };
+                let is_empty_shell = Self::is_empty_js_shell(&html, &doc);
+                (
+                    gallery_opt,
+                    extracted_chapters,
+                    in_chapter_container,
+                    start_link,
+                    is_empty_shell,
+                )
+            };
+
+            if let Some(gallery_info) = gallery_opt {
                 return Ok(self.parse_metadata_fields(
                     &html,
                     &final_url,
@@ -1050,18 +1071,17 @@ impl GenericExtractor {
                 ));
             }
             cand_res = extract_image_candidates(&html, &final_url);
-            let (extracted_chapters, in_chapter_container) =
-                self.extract_chapters_with_scope(&doc, &final_url);
             chapters = extracted_chapters;
             // Trang truyện chỉ có nút "Read Now": đi theo 1 bước tới trang đọc đầu rồi nhận diện gallery.
-            if hint != "series"
-                && chapters.is_empty()
-                && let Some(start) = find_start_reading_link(&doc, &final_url)
+            if let Some(start) = start_link
                 && let Ok((st, start_html, start_final)) = self.http_get(&start, ctx).await
                 && st == 200
             {
-                let start_doc = Html::parse_document(&start_html);
-                if let Some(gi) = detect_paged_gallery(&start_doc, &start_final) {
+                let start_gi = {
+                    let start_doc = Html::parse_document(&start_html);
+                    detect_paged_gallery(&start_doc, &start_final)
+                };
+                if let Some(gi) = start_gi {
                     let mut meta = self.parse_metadata_fields(
                         &html,
                         &final_url,
@@ -1101,7 +1121,7 @@ impl GenericExtractor {
                     None,
                 ));
             }
-            need_browser = Self::is_empty_js_shell(&html, &doc) || kind == "unknown";
+            need_browser = is_empty_shell || kind == "unknown";
         } else {
             need_browser = true;
         }
