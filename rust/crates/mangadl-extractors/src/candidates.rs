@@ -1096,13 +1096,24 @@ pub fn pick_gallery_page_image(
             }
         }
     }
-    // Khi không có số trang ở tên file, ưu tiên ảnh cùng cluster (host + thư mục + prefix) hoặc cùng thư mục CDN với mẫu trang trước.
+    // Khi không có số trang ở tên file, ưu tiên ảnh cùng cluster/thư mục với ảnh nội dung riêng (freq == 1) ở các trang mẫu trước.
     if !baseline_samples.is_empty() {
         let mut baseline_clusters: HashSet<ClusterKey> = HashSet::new();
         let mut baseline_dirs: HashSet<(String, String)> = HashSet::new();
         for sample in baseline_samples {
-            if let Some(first) = sample.first() {
-                let ck = cluster_key(first);
+            let unique_in_sample: Vec<&String> = sample
+                .iter()
+                .filter(|u| baseline_freq.get(u.as_str()).copied().unwrap_or(0) == 1)
+                .collect();
+            let picks: Vec<&String> = if !unique_in_sample.is_empty() {
+                unique_in_sample
+            } else if baseline_samples.len() == 1 {
+                sample.iter().take(1).collect()
+            } else {
+                Vec::new()
+            };
+            for u in picks {
+                let ck = cluster_key(u);
                 baseline_dirs.insert((ck.0.clone(), ck.1.clone()));
                 baseline_clusters.insert(ck);
             }

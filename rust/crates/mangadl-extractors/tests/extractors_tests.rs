@@ -1055,3 +1055,105 @@ async fn fetch_gallery_page_image_falls_back_to_browser_when_http_has_only_dupli
         .unwrap();
     assert_eq!(picked, "https://cdn.test/real_page_3.webp");
 }
+
+#[test]
+fn browser_result_from_classification_handles_reader_paged_and_listing() {
+    use mangadl_core::errors::ErrorCode;
+    use mangadl_extractors::classifier::{
+        PageKind, browser_result_from_classification, classify_html,
+    };
+
+    let ov_html = r#"
+    <html><body>
+      <a href="/g/777/1/"><img src="https://t.test/1t.jpg"></a>
+      <a href="/g/777/2/"><img src="https://t.test/2t.jpg"></a>
+      <a href="/g/777/3/"><img src="https://t.test/3t.jpg"></a>
+    </body></html>"#;
+    let ov_cls = classify_html(ov_html, "https://site.test/g/777/", None);
+    assert!(matches!(ov_cls.kind, PageKind::ReaderPaged { .. }));
+    assert!(ov_cls.candidates.pages.is_empty());
+
+    let resolved = browser_result_from_classification(
+        ov_cls,
+        ov_html,
+        "https://site.test/g/777/",
+        "Demo".into(),
+        "webview2",
+        Some((
+            vec![
+                "https://i.test/1.jpg".into(),
+                "https://i.test/2.jpg".into(),
+                "https://i.test/3.jpg".into(),
+            ],
+            true,
+        )),
+    )
+    .unwrap();
+    assert_eq!(resolved.reading_mode, "paged");
+    assert!(resolved.derived_gallery);
+    assert_eq!(resolved.pages.len(), 3);
+
+    let reader_p1 = r#"
+    <html><body>
+      <div>1 / 3</div>
+      <div id="image-container"><img src="https://i.test/galleries/777/a1.jpg" width="800" height="1200"></div>
+      <a href="/g/777/2/">Next</a>
+      <script>var list = ["https://i.test/galleries/777/a1.jpg","https://i.test/galleries/777/b2.jpg","https://i.test/galleries/777/c3.jpg"];</script>
+    </body></html>"#;
+    let p1_cls = classify_html(reader_p1, "https://site.test/g/777/1/", None);
+    assert!(matches!(p1_cls.kind, PageKind::ReaderPaged { .. }));
+    let p1_res = browser_result_from_classification(
+        p1_cls,
+        reader_p1,
+        "https://site.test/g/777/1/",
+        "Demo".into(),
+        "webview2",
+        None,
+    )
+    .unwrap();
+    assert_eq!(p1_res.reading_mode, "paged");
+    assert_eq!(p1_res.pages.len(), 3);
+    assert_eq!(p1_res.pages[1], "https://i.test/galleries/777/b2.jpg");
+
+    let list_cls = classify_html(
+        r#"<html><body><a href="/tag/action/">Action</a></body></html>"#,
+        "https://site.test/tag/action/",
+        None,
+    );
+    let err = browser_result_from_classification(
+        list_cls,
+        "",
+        "https://site.test/tag/action/",
+        "Tag".into(),
+        "webview2",
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NoImages);
+}
+
+#[test]
+fn pick_gallery_page_image_ignores_repeated_banner_at_index_zero_for_baseline_dirs() {
+    use mangadl_extractors::candidates::pick_gallery_page_image;
+
+    let baseline = vec![
+        vec![
+            "https://ads.test/top/repeated_banner.jpg".to_string(),
+            "https://img.test/chapter1/hash_aa.webp".to_string(),
+        ],
+        vec![
+            "https://ads.test/top/repeated_banner.jpg".to_string(),
+            "https://img.test/chapter1/hash_bb.webp".to_string(),
+        ],
+    ];
+    let p3_candidates = vec![
+        "https://ads.test/sidebar/unseen_promo.jpg".to_string(),
+        "https://img.test/chapter1/hash_cc.webp".to_string(),
+    ];
+    let picked = pick_gallery_page_image(3, &p3_candidates, &baseline);
+    assert_eq!(
+        picked.as_deref(),
+        Some("https://img.test/chapter1/hash_cc.webp"),
+        "must ignore index-0 repeated banner dir and match unique sample dir"
+    );
+}

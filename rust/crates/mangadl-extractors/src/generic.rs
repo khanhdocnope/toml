@@ -642,7 +642,7 @@ impl GenericExtractor {
         }
     }
 
-    async fn fetch_gallery_pages_http(
+    pub async fn fetch_gallery_pages_http(
         &self,
         page_urls: &[String],
         referer: &str,
@@ -1495,13 +1495,13 @@ impl GenericExtractor {
     }
 }
 
-struct GalleryFetchResult {
-    pages: Vec<String>,
-    derived_gallery: bool,
-    cdn_hosts: Vec<String>,
-    rolling_page_urls: Vec<String>,
-    resolved_page_samples: Vec<Vec<String>>,
-    failed: bool,
+pub struct GalleryFetchResult {
+    pub pages: Vec<String>,
+    pub derived_gallery: bool,
+    pub cdn_hosts: Vec<String>,
+    pub rolling_page_urls: Vec<String>,
+    pub resolved_page_samples: Vec<Vec<String>>,
+    pub failed: bool,
 }
 
 impl Default for GalleryFetchResult {

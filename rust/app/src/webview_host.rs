@@ -20,12 +20,16 @@ mod imp {
     use mangadl_core::DEFAULT_USER_AGENT;
     use mangadl_core::errors::{AppError, ErrorCode};
     use mangadl_extractors::candidates::{
-        derive_gallery_image_urls, extract_gallery_thumbnail_extensions,
+        derive_gallery_image_urls, derive_numeric_pattern, extract_embedded_image_list,
+        extract_gallery_thumbnail_extensions, extract_paged_gallery_candidates,
+        filter_repeated_warning_images,
     };
-    use mangadl_extractors::classifier::{PageKind, classify_html};
+    use mangadl_extractors::classifier::{
+        PageKind, browser_result_from_classification, classify_html,
+    };
     use mangadl_extractors::{
-        BlockOrGate, BrowserBackend, BrowserChapterResult, clean_site_name, detect_block_or_gate,
-        firewall_block_error,
+        BlockOrGate, BrowserBackend, BrowserChapterResult, ExtractorContext, GenericExtractor,
+        clean_site_name, detect_block_or_gate, firewall_block_error,
     };
     use scraper::Html;
     use std::collections::HashMap;
@@ -636,69 +640,64 @@ mod imp {
         }
 
         async fn extract_chapter(&self, url: &str) -> Result<BrowserChapterResult, AppError> {
-            self.bridge
+            let (html, final_url, title) = self
+                .bridge
                 .run_hidden_eval(url, &self.cookies, 4, |html, final_url, title| {
-                    let cls = classify_html(&html, &final_url, None);
-                    match cls.kind {
-                        PageKind::Listing => Err(AppError::new(ErrorCode::NoImages)
-                            .with_message("Đây là trang danh mục/tag, không phải trang chapter để tải.")
-                            .with_hint("Hãy mở một truyện cụ thể trên trang rồi dán link đó vào đây.")
-                            .with_http_status(422)),
-                        PageKind::ReaderPaged { gallery } => {
-                            let cand = cls.candidates;
-                            let doc = Html::parse_document(&html);
-                            let exts = extract_gallery_thumbnail_extensions(&doc, &gallery.gallery_url);
-                            let derived = if gallery.total_pages >= 3 && cand.pages.len() >= 2 {
-                                derive_gallery_image_urls(
-                                    &[cand.pages[0].clone()],
-                                    &[cand.pages[1].clone()],
-                                    gallery.total_pages,
-                                    Some(&exts),
-                                )
+                    Ok((html, final_url, title))
+                })
+                .await?;
+            let cls = classify_html(&html, &final_url, None);
+            let mut resolved_gallery: Option<(Vec<String>, bool)> = None;
+
+            if let PageKind::ReaderPaged { ref gallery } = cls.kind
+                && !gallery.page_urls.is_empty()
+            {
+                if let Some(emb) = extract_embedded_image_list(&html, &final_url, gallery.total_pages) {
+                    resolved_gallery = Some((emb, true));
+                } else {
+                    let exts = {
+                        let doc = Html::parse_document(&html);
+                        extract_gallery_thumbnail_extensions(&doc, &gallery.gallery_url)
+                    };
+                    let http_ctx = ExtractorContext::new(self.cookies.clone(), false);
+                    let g_res = GenericExtractor::new()
+                        .fetch_gallery_pages_http(
+                            &gallery.page_urls,
+                            &final_url,
+                            Some(&gallery.gallery_url),
+                            Some(exts.clone()),
+                            &http_ctx,
+                        )
+                        .await;
+                    if !g_res.failed && !g_res.pages.is_empty() {
+                        resolved_gallery = Some((g_res.pages, g_res.derived_gallery));
+                    } else if gallery.page_urls.len() >= 2 {
+                        let (r1, r2) = tokio::join!(
+                            self.fetch_series_html(&gallery.page_urls[0]),
+                            self.fetch_series_html(&gallery.page_urls[1])
+                        );
+                        if let (Ok((h1, u1)), Ok((h2, u2))) = (r1, r2) {
+                            let c1 = extract_paged_gallery_candidates(&h1, &u1);
+                            let c2 = extract_paged_gallery_candidates(&h2, &u2);
+                            if let Some(pat) = derive_numeric_pattern(&c1, &c2, gallery.total_pages) {
+                                let built = pat.build_urls(gallery.total_pages, Some(&exts), &pat.ext_default);
+                                resolved_gallery = Some((built, true));
+                            } else if let Some(d) =
+                                derive_gallery_image_urls(&c1, &c2, gallery.total_pages, Some(&exts))
+                            {
+                                resolved_gallery = Some((d, true));
                             } else {
-                                None
-                            };
-                            if let Some(pages) = derived {
-                                return Ok(BrowserChapterResult {
-                                    pages,
-                                    confidence: 0.9,
-                                    reading_mode: "paged".to_string(),
-                                    title,
-                                    final_url,
-                                    mode: "webview2".to_string(),
-                                    derived_gallery: true,
-                                    largest_image_url: String::new(),
-                                });
+                                let f = filter_repeated_warning_images(&[c1, c2]);
+                                if !f.is_empty() {
+                                    resolved_gallery = Some((f, false));
+                                }
                             }
-                            let largest = cand.pages.first().cloned().unwrap_or_default();
-                            Ok(BrowserChapterResult {
-                                pages: cand.pages,
-                                confidence: cand.confidence,
-                                reading_mode: cand.reading_mode,
-                                title,
-                                final_url,
-                                mode: "webview2".to_string(),
-                                derived_gallery: false,
-                                largest_image_url: largest,
-                            })
-                        }
-                        _ => {
-                            let cand = cls.candidates;
-                            let largest = cand.pages.first().cloned().unwrap_or_default();
-                            Ok(BrowserChapterResult {
-                                pages: cand.pages,
-                                confidence: cand.confidence,
-                                reading_mode: cand.reading_mode,
-                                title,
-                                final_url,
-                                mode: "webview2".to_string(),
-                                derived_gallery: false,
-                                largest_image_url: largest,
-                            })
                         }
                     }
-                })
-                .await
+                }
+            }
+
+            browser_result_from_classification(cls, &html, &final_url, title, "webview2", resolved_gallery)
         }
 
         async fn download_image(&self, url: &str, referer: Option<&str>) -> Result<Vec<u8>, AppError> {
