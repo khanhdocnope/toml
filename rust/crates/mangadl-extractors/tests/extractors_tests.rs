@@ -824,3 +824,59 @@ async fn numeric_pattern_probe_failover_across_observed_hosts() {
     // Page 3 defaulted to c1, returned 404, failed over to observed c2
     assert_eq!(got.pages[2], format!("http://{c2}/img/003.jpg"));
 }
+
+#[tokio::test]
+async fn convention_archive_url_does_not_trigger_paged_gallery_or_404_storm() {
+    use mangadl_core::errors::ErrorCode;
+    use mangadl_extractors::is_crowdsec_or_ip_ban;
+
+    let archive_html = r#"
+    <html><body>
+      <h1>Convention: C106</h1>
+      <a href="/convention/c106/">C106</a>
+      <a href="/convention/c105/">C105</a>
+      <div class="manga-grid">
+        <a href="/hentai/item-one/"><img src="https://cdn.example.test/thumb/a.jpg" width="250" height="350"></a>
+        <a href="/hentai/item-two/"><img src="https://cdn.example.test/thumb/b.jpg" width="250" height="350"></a>
+        <a href="/hentai/item-three/"><img src="https://cdn.example.test/thumb/c.jpg" width="250" height="350"></a>
+        <a href="/hentai/item-four/"><img src="https://cdn.example.test/thumb/d.jpg" width="250" height="350"></a>
+      </div>
+    </body></html>
+    "#;
+    let doc = Html::parse_document(archive_html);
+    assert!(
+        detect_paged_gallery(&doc, "https://hentairead.com/convention/c106/").is_none(),
+        "archive slug c106 must not be mistaken for a 106-page gallery"
+    );
+    let cand = extract_image_candidates(archive_html, "https://hentairead.com/convention/c106/");
+    assert!(
+        cand.pages.is_empty(),
+        "clickable series cover grid must not be treated as chapter pages"
+    );
+
+    let crowdsec_html = "<html><body><h1>CrowdSec Access Forbidden</h1><p>You are unable to visit the website.</p><!-- cloudflare --></body></html>";
+    assert!(is_crowdsec_or_ip_ban(crowdsec_html));
+    assert!(!is_cloudflare_challenge(crowdsec_html, 403));
+
+    let app = Router::new()
+        .route("/convention/c106/", get(move || async move { AxumHtml(archive_html) }))
+        .route("/blocked", get(move || async move { (axum::http::StatusCode::FORBIDDEN, AxumHtml(crowdsec_html)) }));
+    let ls = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = ls.local_addr().unwrap();
+    tokio::spawn(async move { let _ = axum::serve(ls, app).await; });
+
+    let tmp = std::env::temp_dir().join("mangadl_extractors_test_cookies_c106");
+    let ctx = ExtractorContext::new(CookieStore::new(&tmp), true).with_rolling_gallery(true);
+    let ext = GenericExtractor::new();
+    let meta = ext
+        .fetch_metadata(&format!("http://{addr}/convention/c106/"), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(meta.kind, "unknown");
+
+    let err = ext
+        .fetch_chapter_pages(&format!("http://{addr}/blocked"), &ctx)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Http403);
+}

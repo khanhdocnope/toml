@@ -8,7 +8,7 @@ use crate::candidates::{
 use crate::http::{build_http_client, header_map_from_pairs, map_status_error};
 use crate::{
     ExtractorContext, build_cookie_header_for_url, clean_site_name, get_domain_user_agent,
-    is_cloudflare_challenge,
+    is_cloudflare_challenge, is_crowdsec_or_ip_ban,
 };
 use futures_util::future::join_all;
 use mangadl_core::DEFAULT_USER_AGENT;
@@ -27,9 +27,30 @@ use tokio::sync::Mutex;
 use url::Url;
 
 static CHAPTER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[^a-z0-9])(?:ch(?:ap(?:ter)?)?|chuong|chương|tập|tap|ep(?:isode)?|c\.?)[\s\-_.:/]*(\d+(?:[.\-]\d+)?)")
+    Regex::new(r"(?i)(?:^|[^a-z0-9])(?:ch(?:ap(?:ter)?)?|chuong|chương|tập|tap|ep(?:isode)?|c\.)[\s\-_.:/]*(\d+(?:[.\-]\d+)?)")
         .expect("chapter regex")
 });
+
+fn firewall_block_error(html: &str, status: u16, url: &str) -> AppError {
+    let domain = clean_site_name(url);
+    if is_crowdsec_or_ip_ban(html) {
+        return AppError::new(ErrorCode::Http403)
+            .with_message(format!(
+                "IP tạm thời bị tường lửa {domain} chặn (CrowdSec / Access Forbidden)."
+            ))
+            .with_hint("Tạm dừng, đổi IP/mạng hoặc chờ gỡ chặn trước khi thử lại.")
+            .with_http_status(403);
+    }
+    if is_cloudflare_challenge(html, status) || status == 403 || status == 503 {
+        return AppError::new(ErrorCode::CloudflareChallenge)
+            .with_message(format!("Trang {domain} yêu cầu xác minh Cloudflare."))
+            .with_hint(
+                "Mở Cài đặt -> Cookies, thêm hoặc cập nhật cookies cho domain này rồi thử lại.",
+            )
+            .with_http_status(403);
+    }
+    map_status_error(status, url)
+}
 
 static CJK_CHAPTER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -865,8 +886,8 @@ impl GenericExtractor {
                 };
             }
 
-            // (3) Chế độ cuốn chiếu: không fetch trước trang 3..N; trả plan để downloader chạy cuốn chiếu.
-            if ctx.rolling_gallery {
+            // (3) Chế độ cuốn chiếu: không fetch trước trang 3..N; chỉ bật khi ít nhất 1 trong 2 trang đầu có ảnh để tránh spam 404.
+            if ctx.rolling_gallery && (!samples_0_1[0].is_empty() || !samples_0_1[1].is_empty()) {
                 let mut initial_pages = Vec::new();
                 if let Some(u1) = pick_gallery_page_image(1, &samples_0_1[0], &samples_0_1) {
                     initial_pages.push(u1);
@@ -973,14 +994,24 @@ impl GenericExtractor {
                 }
                 return Err(last_err);
             }
+            if status == 403 && is_crowdsec_or_ip_ban(&text) {
+                return Err(firewall_block_error(&text, status, page_url));
+            }
             if status == 403 || status == 503 || is_cloudflare_challenge(&text, status) {
-                return Err(if is_cloudflare_challenge(&text, status) {
-                    AppError::new(ErrorCode::CloudflareChallenge)
-                        .with_message(format!("Trang {site_host} yêu cầu xác minh Cloudflare."))
-                        .with_http_status(403)
-                } else {
-                    map_status_error(status, page_url)
-                });
+                if let Some(browser) = &ctx.browser {
+                    let (b_html, b_url) = browser.fetch_series_html(page_url).await?;
+                    if is_crowdsec_or_ip_ban(&b_html) || is_cloudflare_challenge(&b_html, 200) {
+                        return Err(firewall_block_error(&b_html, 403, page_url));
+                    }
+                    ctx.host_limiter.report_success(&site_host);
+                    let cands = extract_paged_gallery_candidates(&b_html, &b_url);
+                    if let Some(picked) = pick_gallery_page_image(page_idx, &cands, baseline_samples) {
+                        return Ok((picked, cands));
+                    }
+                    return Err(AppError::new(ErrorCode::NoImages)
+                        .with_detail(format!("Không tìm thấy ảnh trên trang {page_url}")));
+                }
+                return Err(firewall_block_error(&text, status, page_url));
             }
             if status != 200 {
                 return Err(map_status_error(status, page_url));
@@ -990,6 +1021,16 @@ impl GenericExtractor {
             let cands = extract_paged_gallery_candidates(&text, &final_u);
             if let Some(picked) = pick_gallery_page_image(page_idx, &cands, baseline_samples) {
                 return Ok((picked, cands));
+            }
+            if let Some(browser) = &ctx.browser
+                && let Ok((b_html, b_url)) = browser.fetch_series_html(page_url).await
+                && !is_crowdsec_or_ip_ban(&b_html)
+                && !is_cloudflare_challenge(&b_html, 200)
+            {
+                let bcands = extract_paged_gallery_candidates(&b_html, &b_url);
+                if let Some(picked) = pick_gallery_page_image(page_idx, &bcands, baseline_samples) {
+                    return Ok((picked, bcands));
+                }
             }
             return Err(AppError::new(ErrorCode::NoImages)
                 .with_detail(format!("Không tìm thấy ảnh trên trang {page_url}")));
@@ -1020,6 +1061,9 @@ impl GenericExtractor {
         };
 
         let (status, html, final_url) = self.http_get(url, ctx).await?;
+        if status == 403 && is_crowdsec_or_ip_ban(&html) {
+            return Err(firewall_block_error(&html, status, url));
+        }
         let cf_blocked = status == 403 || status == 503 || is_cloudflare_challenge(&html, status);
 
         let mut cand_res = CandidatesResult {
@@ -1275,13 +1319,7 @@ impl GenericExtractor {
                     }
                 }
             } else if cf_blocked {
-                let domain = clean_site_name(url);
-                return Err(AppError::new(ErrorCode::CloudflareChallenge)
-                    .with_message(format!("Trang {domain} yêu cầu xác minh Cloudflare."))
-                    .with_hint(
-                        "Mở Cài đặt -> Cookies, thêm hoặc cập nhật cookies cho domain này rồi thử lại.",
-                    )
-                    .with_http_status(403));
+                return Err(firewall_block_error(&html, status, url));
             }
         }
 
@@ -1304,6 +1342,9 @@ impl GenericExtractor {
         ctx: &ExtractorContext,
     ) -> Result<ChapterPages, AppError> {
         let (status, html, mut final_url) = self.http_get(chapter_url_or_id, ctx).await?;
+        if status == 403 && is_crowdsec_or_ip_ban(&html) {
+            return Err(firewall_block_error(&html, status, chapter_url_or_id));
+        }
         let cf_blocked = status == 403 || status == 503 || is_cloudflare_challenge(&html, status);
 
         let mut cand_res = CandidatesResult {
@@ -1410,13 +1451,7 @@ impl GenericExtractor {
                     }
                 }
             } else if cf_blocked && cand_res.pages.is_empty() {
-                let domain = clean_site_name(chapter_url_or_id);
-                return Err(AppError::new(ErrorCode::CloudflareChallenge)
-                    .with_message(format!("Trang {domain} yêu cầu xác minh Cloudflare."))
-                    .with_hint(
-                        "Mở Cài đặt -> Cookies, thêm hoặc cập nhật cookies cho domain này rồi thử lại.",
-                    )
-                    .with_http_status(403));
+                return Err(firewall_block_error(&html, status, chapter_url_or_id));
             }
         }
 

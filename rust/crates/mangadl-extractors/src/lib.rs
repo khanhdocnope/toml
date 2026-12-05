@@ -107,6 +107,14 @@ pub const CLOUDFLARE_MARKERS: &[&str] = &[
     "sorry, you have been blocked",
 ];
 
+pub fn is_crowdsec_or_ip_ban(html: &str) -> bool {
+    if html.is_empty() {
+        return false;
+    }
+    let lower = html.to_ascii_lowercase();
+    lower.contains("crowdsec") || lower.contains("you are unable to visit the website")
+}
+
 pub fn is_cloudflare_challenge(html: &str, status_code: u16) -> bool {
     if html.is_empty() {
         return false;
@@ -114,6 +122,9 @@ pub fn is_cloudflare_challenge(html: &str, status_code: u16) -> bool {
     let lower = html.to_ascii_lowercase();
     if CLOUDFLARE_MARKERS.iter().any(|m| lower.contains(m)) {
         return true;
+    }
+    if is_crowdsec_or_ip_ban(html) {
+        return false;
     }
     if (status_code == 403 || status_code == 503)
         && (lower.contains("cloudflare") || lower.contains("cf-ray"))

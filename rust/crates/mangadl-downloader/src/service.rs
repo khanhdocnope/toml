@@ -1455,7 +1455,9 @@ impl DownloaderService {
             let client = build_http_client(allow_private)?;
             let cdn_hosts = Arc::new(Mutex::new(initial_cdn_hosts));
             let rolling_samples = Arc::new(Mutex::new(initial_rolling_samples));
+            let rolling_backend = self.resolve_browser_backend(allow_private).await;
             let rolling_ctx = ExtractorContext::new(self.cookies.clone(), allow_private)
+                .with_browser(rolling_backend)
                 .with_host_limiter(self.inner.host_limiter.clone(), site_max_conn)
                 .with_site_jitter(delay_min, delay_max);
             let rolling_page_urls = Arc::new(rolling_page_urls);
@@ -2019,6 +2021,7 @@ impl DownloaderService {
                                                 .persist_valid_image(
                                                     job_id,
                                                     idx,
+                                                    &img_url,
                                                     &b,
                                                     chapter_folder,
                                                     reading_mode,
@@ -2071,6 +2074,7 @@ impl DownloaderService {
                             .persist_valid_image(
                                 job_id,
                                 idx,
+                                &img_url,
                                 &data,
                                 chapter_folder,
                                 reading_mode,
@@ -2111,6 +2115,7 @@ impl DownloaderService {
                                         .persist_valid_image(
                                             job_id,
                                             idx,
+                                            &img_url,
                                             &pw_bytes,
                                             chapter_folder,
                                             reading_mode,
@@ -2188,6 +2193,7 @@ impl DownloaderService {
         &self,
         job_id: i64,
         idx: i64,
+        source_url: &str,
         data: &[u8],
         chapter_folder: &Path,
         reading_mode: &str,
@@ -2223,6 +2229,12 @@ impl DownloaderService {
                         },
                     )
                     .await;
+                self.log_job(
+                    job_id,
+                    "warn",
+                    format!("Ảnh #{idx}: Bỏ qua do trùng SHA-256 ({source_url})"),
+                )
+                .await;
                 return ImageOutcome::Skipped;
             }
         }
