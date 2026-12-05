@@ -462,7 +462,13 @@ impl DownloaderService {
                 meta_payload
                     .entry("id".to_string())
                     .or_insert_with(|| Value::String(series_slug.clone()));
-                meta_payload.insert("title".to_string(), Value::String(series_title.clone()));
+                let has_existing_title = meta_payload
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty() && s.trim() != "Untitled");
+                if !has_existing_title {
+                    meta_payload.insert("title".to_string(), Value::String(series_title.clone()));
+                }
                 if series_author != "Unknown" || !meta_payload.contains_key("author") {
                     meta_payload.insert("author".to_string(), Value::String(series_author));
                 }
@@ -472,7 +478,11 @@ impl DownloaderService {
                         Value::String(series_description),
                     );
                 }
-                if !series_cover_url.is_empty() && !series_cover_url.starts_with("data:") {
+                let has_existing_cover = meta_payload
+                    .get("cover_url")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                if !has_existing_cover && !series_cover_url.is_empty() && !series_cover_url.starts_with("data:") {
                     meta_payload.insert(
                         "cover_url".to_string(),
                         Value::String(series_cover_url.clone()),

@@ -309,11 +309,15 @@ export function mountQueueView(container, { onNavigate } = {}) {
 
     const actionSig = `${active.status}|${active.mode}|${active.error_code || ''}|${active.error_message || ''}|${(active.done_images || 0) > 0}|${active.failed_images || 0}`;
     if (actionSig !== detailRefs.lastActionSig) {
-      // Rebuild only header chips/actions/error if status changed
+      detailRefs.lastActionSig = actionSig;
+      detailRefs.chipsWrap.innerHTML = '';
+      detailRefs.chipsWrap.appendChild(createStatusChip(active.status));
+      detailRefs.chipsWrap.appendChild(createModeChip(active.mode));
+
+      const savedRefs = detailRefs;
       const fresh = renderDetailPanel(job, detail);
-      detailRefs.chipsWrap.replaceWith(fresh.querySelector('.detail-header .toolbar-cluster'));
-      detailRefs.chipsWrap = detailRefs.panelEl.querySelector('.detail-header .toolbar-cluster');
-      // Refresh action buttons & error box cleanly without touching thumbGridEl
+      // Restore refs to the currently mounted panel so thumbGridEl is preserved intact.
+      detailRefs = savedRefs;
       detailRefs.actionsWrap.innerHTML = '';
       Array.from(fresh.querySelector('.detail-body > .toolbar-cluster')?.children || []).forEach((c) => {
         detailRefs.actionsWrap.appendChild(c);
@@ -459,9 +463,18 @@ export function mountQueueView(container, { onNavigate } = {}) {
     }
 
     const { workspaceEl, rowsWrap, summaryEl } = workspaceRefs;
-    rowsWrap.innerHTML = '';
+    const queueSig =
+      queueJobs
+        .map((j) => `${j.id}:${j.status}:${j.done_images}:${j.failed_images}:${j.total_images}:${j.error_code || ''}`)
+        .join('|') +
+      '|' +
+      String(state.selectedJobId ?? '');
 
-    queueJobs.forEach((job, idx) => {
+    if (workspaceRefs.lastQueueSig !== queueSig) {
+      workspaceRefs.lastQueueSig = queueSig;
+      rowsWrap.innerHTML = '';
+
+      queueJobs.forEach((job, idx) => {
       const isSelected = String(state.selectedJobId) === String(job.id);
       const seriesName = job.series_title || job.manga_title || 'Truyện';
       const chapName = formatChapterLabel(job);
@@ -575,7 +588,8 @@ export function mountQueueView(container, { onNavigate } = {}) {
       });
 
       rowsWrap.appendChild(row);
-    });
+      });
+    }
 
     const settings = state.settings || {};
     const runningCount = queueJobs.filter((j) => RUNNING_JOB_STATUSES.has(j.status)).length;

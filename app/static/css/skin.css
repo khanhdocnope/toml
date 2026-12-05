@@ -333,7 +333,6 @@ a { color: var(--accent-text); text-underline-offset: 3px; }
 
 /* ---- Main: chuyển cảnh khi đổi view + tiêu đề ---- */
 .main-content { padding: 28px 40px 48px; }
-#viewRoot > * { animation: view-in 380ms var(--ease-out) both; }
 .view-header { margin-bottom: 22px; align-items: flex-end; }
 .view-title {
   font-family: var(--font-display);
@@ -574,14 +573,6 @@ a { color: var(--accent-text); text-underline-offset: 3px; }
 }
 .lib-grid { gap: 28px 22px; }
 .lib-card { transition: transform 200ms var(--ease-out); }
-.lib-card:nth-child(1) { animation-delay: 0ms; }
-.lib-card { animation: card-in 420ms var(--ease-out) both; }
-.lib-card:nth-child(2) { animation-delay: 40ms; }
-.lib-card:nth-child(3) { animation-delay: 80ms; }
-.lib-card:nth-child(4) { animation-delay: 120ms; }
-.lib-card:nth-child(5) { animation-delay: 160ms; }
-.lib-card:nth-child(6) { animation-delay: 200ms; }
-.lib-card:nth-child(n + 7) { animation-delay: 240ms; }
 .lib-card-cover-wrap {
   border-radius: 3px;
   border: 2px solid var(--ink-line);

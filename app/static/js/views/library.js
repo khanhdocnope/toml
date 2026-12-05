@@ -452,8 +452,19 @@ export function mountLibraryView(container, { onNavigate, getHashParams } = {}) 
     return card;
   }
 
+  let lastLibrarySig = null;
+
+  function computeLibrarySig(state) {
+    const list = Array.isArray(state.library) ? state.library : [];
+    const items = list
+      .map((m) => `${m.id}:${m.title || ''}:${m.cover_url || ''}:${m.chapter_count || 0}`)
+      .join('|');
+    return `${state.libraryLoaded ? 1 : 0}|${items}`;
+  }
+
   function render() {
     const state = getState();
+    lastLibrarySig = computeLibrarySig(state);
     const allMangas = Array.isArray(state.library) ? state.library : [];
     const progressMap = loadReadingProgress();
 
@@ -633,8 +644,10 @@ export function mountLibraryView(container, { onNavigate, getHashParams } = {}) 
 
   refreshLibrary(false);
   return {
-    update: () => {
-      render();
+    update: (state) => {
+      if (computeLibrarySig(state) !== lastLibrarySig) {
+        render();
+      }
       checkHashMangaOpen();
     },
   };
