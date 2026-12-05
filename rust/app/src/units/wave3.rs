@@ -129,6 +129,8 @@ pub struct VerifyBrowserRequest {
     pub url: String,
     #[serde(default = "default_verify_timeout")]
     pub timeout_sec: u64,
+    #[serde(default)]
+    pub bounds: Option<crate::webview_host::VerifyBounds>,
 }
 
 fn default_verify_timeout() -> u64 {
@@ -154,6 +156,14 @@ pub fn router() -> Router<Wave1State> {
         .route("/api/open-folder", post(open_folder))
         .route("/api/pick-folder", post(pick_folder))
         .route("/api/cookies/verify-browser", post(verify_browser_cookies))
+        .route(
+            "/api/cookies/verify-browser/bounds",
+            post(resize_verify_browser_cookies),
+        )
+        .route(
+            "/api/cookies/verify-browser/finish",
+            post(finish_verify_browser_cookies),
+        )
         .route(
             "/api/cookies/verify-browser/cancel",
             post(cancel_verify_browser_cookies),
@@ -197,7 +207,10 @@ async fn resolve_url(
         );
     }
 
-    let backend = Arc::new(CdpBrowserBackend::new(state.browser_pool.clone(), allow_priv));
+    let backend = state
+        .browser_backend
+        .clone()
+        .unwrap_or_else(|| Arc::new(CdpBrowserBackend::new(state.browser_pool.clone(), allow_priv)));
     let ctx = ExtractorContext::new(state.cookies.clone(), allow_priv).with_browser(backend);
     let metadata = match resolve_url_with_hint(&clean_url, &ctx, hint.as_deref()).await {
         Ok(m) => m,
@@ -810,6 +823,18 @@ async fn verify_browser_cookies(
         Err(e) => return app_error_response(e),
     };
     let timeout_sec = req.timeout_sec.clamp(15, 600);
+    if let Some(ref bridge) = state.webview_bridge {
+        return match bridge
+            .verify_cloudflare(&clean_url, req.bounds, &state.cookies, timeout_sec)
+            .await
+        {
+            Ok(res) => {
+                state.browser_pool.invalidate_context(&res.domain).await;
+                (StatusCode::OK, Json(res)).into_response()
+            }
+            Err(e) => app_error_response(e),
+        };
+    }
     match open_interactive_verification(
         &clean_url,
         &state.paths,
@@ -824,11 +849,34 @@ async fn verify_browser_cookies(
     }
 }
 
+async fn resize_verify_browser_cookies(
+    State(state): State<Wave1State>,
+    Json(bounds): Json<crate::webview_host::VerifyBounds>,
+) -> Response {
+    let resized = state
+        .webview_bridge
+        .as_ref()
+        .is_some_and(|b| b.resize_verify(bounds));
+    (StatusCode::OK, Json(json!({ "ok": true, "resized": resized }))).into_response()
+}
+
+async fn finish_verify_browser_cookies(State(state): State<Wave1State>) -> Response {
+    let finished = state
+        .webview_bridge
+        .as_ref()
+        .is_some_and(|b| b.finish_verification());
+    (StatusCode::OK, Json(json!({ "ok": true, "finished": finished }))).into_response()
+}
+
 async fn cancel_verify_browser_cookies(State(state): State<Wave1State>) -> Response {
-    let cancelled = state.browser_pool.cancel_interactive_verification();
+    let wv_cancelled = state
+        .webview_bridge
+        .as_ref()
+        .is_some_and(|b| b.cancel_verification());
+    let cdp_cancelled = state.browser_pool.cancel_interactive_verification();
     (
         StatusCode::OK,
-        Json(json!({ "ok": true, "cancelled": cancelled })),
+        Json(json!({ "ok": true, "cancelled": wv_cancelled || cdp_cancelled })),
     )
         .into_response()
 }

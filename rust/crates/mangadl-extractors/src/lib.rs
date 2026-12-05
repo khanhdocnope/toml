@@ -35,6 +35,11 @@ pub struct BrowserChapterResult {
 pub trait BrowserBackend: Send + Sync {
     async fn fetch_series_html(&self, url: &str) -> Result<(String, String), AppError>;
     async fn extract_chapter(&self, url: &str) -> Result<BrowserChapterResult, AppError>;
+    async fn download_image(&self, url: &str, _referer: Option<&str>) -> Result<Vec<u8>, AppError> {
+        let _ = url;
+        Err(AppError::new(ErrorCode::BrowserMissing)
+            .with_detail("Browser image download unavailable"))
+    }
 }
 
 /// Shared extraction context passed across extractors.

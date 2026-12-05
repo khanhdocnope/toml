@@ -10,7 +10,9 @@ name = "mangadl"
 path = "src/main.rs"
 
 [dependencies]
+async-trait = "0.1"
 axum = { version = "0.8", features = ["multipart"] }
+base64 = "0.22"
 futures-util = "0.3"
 mangadl-browser = { path = "../crates/mangadl-browser" }
 mangadl-cookies = { path = "../crates/mangadl-cookies" }
@@ -24,11 +26,18 @@ mime_guess = "2"
 percent-encoding = "2"
 rfd = "0.15"
 rust-embed = "8"
+scraper = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "time"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = { version = "0.7", features = ["io"] }
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+tao = "0.38"
+wry = "0.58"
 
 [build-dependencies]
 winresource = "0.1"

@@ -5,9 +5,11 @@
 
 mod desktop;
 mod units;
+mod webview_host;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::serve::ListenerExt;
@@ -70,8 +72,7 @@ async fn shutdown_signal() {
     }
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     if std::env::args().any(|a| a == "--version" || a == "-V") {
         println!("mangadl {}", mangadl_core::APP_VERSION);
         return;
@@ -86,81 +87,196 @@ async fn main() {
     let (paths, cleanup_root) = resolve_app_paths();
     paths.ensure_dirs().expect("creating app directories");
 
-    let db = Database::open(&paths.db_path, &paths.download_dir)
-        .expect("initializing SQLite database");
-    let cookies = CookieStore::new(&paths.cookies_dir);
-    let browser_pool = CdpPool::new(paths.clone(), cookies.clone(), 2);
-    let downloader = DownloaderService::new(
-        paths.clone(),
-        db.clone(),
-        cookies.clone(),
-        browser_pool.clone(),
-    );
-    downloader.start().await;
-
     let web_only = desktop::is_web_only_mode();
-    let state = units::make_state(
-        paths.clone(),
-        db,
-        cookies,
-        browser_pool,
-        downloader.clone(),
-    );
-    let app = units::router().with_state(state);
 
-    let (bind_host, port) = if web_only {
-        let port = std::env::var("PORT")
-            .ok()
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(8000);
-        ([0, 0, 0, 0], port)
-    } else {
-        ([127, 0, 0, 1], desktop::pick_desktop_port([127, 0, 0, 1], 8000))
-    };
+    #[cfg(target_os = "windows")]
+    if !web_only {
+        run_windows_desktop(paths, cleanup_root);
+        return;
+    }
 
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from((bind_host, port)))
-        .await
-        .expect("binding the port");
-    let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
-    let listener = listener.tap_io(|tcp| {
-        let _ = tcp.set_nodelay(true);
-    });
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("building tokio runtime");
 
-    if web_only {
-        axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown_signal())
+    rt.block_on(async move {
+        let db = Database::open(&paths.db_path, &paths.download_dir)
+            .expect("initializing SQLite database");
+        let cookies = CookieStore::new(&paths.cookies_dir);
+        let browser_pool = CdpPool::new(paths.clone(), cookies.clone(), 2);
+        let downloader = DownloaderService::new(
+            paths.clone(),
+            db.clone(),
+            cookies.clone(),
+            browser_pool.clone(),
+        );
+        downloader.start().await;
+
+        let state = units::make_state(
+            paths.clone(),
+            db,
+            cookies,
+            browser_pool,
+            downloader.clone(),
+        );
+        let app = units::router().with_state(state);
+
+        let (bind_host, port) = if web_only {
+            let port = std::env::var("PORT")
+                .ok()
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(8000);
+            ([0, 0, 0, 0], port)
+        } else {
+            ([127, 0, 0, 1], desktop::pick_desktop_port([127, 0, 0, 1], 8000))
+        };
+
+        let listener = tokio::net::TcpListener::bind(SocketAddr::from((bind_host, port)))
             .await
-            .expect("serving");
-    } else {
-        let base_url = format!("http://127.0.0.1:{actual_port}/");
-        let data_dir = paths.data_dir.clone();
-        let (close_tx, close_rx) = tokio::sync::oneshot::channel::<()>();
-
-        std::thread::spawn(move || {
-            if let Some(mut child) = desktop::launch_app_window(&base_url, &data_dir) {
-                let _ = child.wait();
-                let _ = close_tx.send(());
-            } else {
-                // Keep server alive until Ctrl+C if no controllable browser child was spawned
-                std::mem::forget(close_tx);
-            }
+            .expect("binding the port");
+        let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+        let listener = listener.tap_io(|tcp| {
+            let _ = tcp.set_nodelay(true);
         });
 
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                tokio::select! {
-                    _ = shutdown_signal() => {}
-                    _ = close_rx => {}
-                }
-            })
-            .await
-            .expect("serving");
-    }
+        if web_only {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(shutdown_signal())
+                .await
+                .expect("serving");
+        } else {
+            let base_url = format!("http://127.0.0.1:{actual_port}/");
+            let data_dir = paths.data_dir.clone();
+            let (close_tx, close_rx) = tokio::sync::oneshot::channel::<()>();
 
-    tokio::time::timeout(Duration::from_secs(5), downloader.stop())
-        .await
-        .ok();
-    if let Some(root) = cleanup_root {
-        let _ = std::fs::remove_dir_all(root);
-    }
+            std::thread::spawn(move || {
+                if let Some(mut child) = desktop::launch_app_window(&base_url, &data_dir) {
+                    let _ = child.wait();
+                    let _ = close_tx.send(());
+                } else {
+                    std::mem::forget(close_tx);
+                }
+            });
+
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    tokio::select! {
+                        _ = shutdown_signal() => {}
+                        _ = close_rx => {}
+                    }
+                })
+                .await
+                .expect("serving");
+        }
+
+        tokio::time::timeout(Duration::from_secs(5), downloader.stop())
+            .await
+            .ok();
+        if let Some(root) = cleanup_root {
+            let _ = std::fs::remove_dir_all(root);
+        }
+    });
+}
+
+#[cfg(target_os = "windows")]
+fn run_windows_desktop(paths: AppPaths, cleanup_root: Option<PathBuf>) {
+    let port = desktop::pick_desktop_port([127, 0, 0, 1], 8000);
+    let std_listener = std::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)))
+        .expect("binding desktop port");
+    std_listener
+        .set_nonblocking(true)
+        .expect("configuring nonblocking listener");
+    let actual_port = std_listener.local_addr().map(|a| a.port()).unwrap_or(port);
+    let base_url = format!("http://127.0.0.1:{actual_port}/");
+    let data_dir = paths.data_dir.clone();
+
+    let (bridge_tx, bridge_rx) = std::sync::mpsc::channel::<webview_host::WebViewBridge>();
+    let (close_tx, close_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let server_thread = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("building tokio runtime");
+
+        rt.block_on(async move {
+            let db = Database::open(&paths.db_path, &paths.download_dir)
+                .expect("initializing SQLite database");
+            let cookies = CookieStore::new(&paths.cookies_dir);
+            let browser_pool = CdpPool::new(paths.clone(), cookies.clone(), 2);
+            let downloader = DownloaderService::new(
+                paths.clone(),
+                db.clone(),
+                cookies.clone(),
+                browser_pool.clone(),
+            );
+
+            let (wv_bridge, wv_backend): (
+                Option<Arc<webview_host::WebViewBridge>>,
+                Option<Arc<dyn mangadl_extractors::BrowserBackend>>,
+            ) = match bridge_rx.recv() {
+                Ok(bridge) => {
+                    let backend: Arc<dyn mangadl_extractors::BrowserBackend> = Arc::new(
+                        webview_host::WebView2Backend::new(bridge.clone(), cookies.clone()),
+                    );
+                    downloader.set_browser_backend(backend.clone()).await;
+                    (Some(Arc::new(bridge)), Some(backend))
+                }
+                Err(_) => (None, None),
+            };
+
+            downloader.start().await;
+
+            let state = units::make_state_with_webview(
+                paths.clone(),
+                db,
+                cookies,
+                browser_pool,
+                downloader.clone(),
+                wv_bridge,
+                wv_backend,
+            );
+            let app = units::router().with_state(state);
+
+            let listener = tokio::net::TcpListener::from_std(std_listener)
+                .expect("wrapping tcp listener")
+                .tap_io(|tcp| {
+                    let _ = tcp.set_nodelay(true);
+                });
+
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    tokio::select! {
+                        _ = shutdown_signal() => {}
+                        _ = close_rx => {}
+                    }
+                })
+                .await
+                .expect("serving");
+
+            tokio::time::timeout(Duration::from_secs(5), downloader.stop())
+                .await
+                .ok();
+            if let Some(root) = cleanup_root {
+                let _ = std::fs::remove_dir_all(root);
+            }
+        });
+    });
+
+    let close_tx_opt = std::sync::Mutex::new(Some(close_tx));
+    webview_host::run_desktop_window(
+        data_dir,
+        base_url,
+        move |bridge| {
+            let _ = bridge_tx.send(bridge);
+        },
+        Box::new(move || {
+            if let Some(tx) = close_tx_opt.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+        }),
+    );
+
+    let _ = server_thread.join();
 }

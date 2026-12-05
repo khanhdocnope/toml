@@ -14,8 +14,8 @@ use mangadl_db::{Database, ExportRow, ImagePatch, ImageRow, JobPatch, JobRow, Pa
 use mangadl_extractors::candidates::{collect_observed_cdn_hosts, rewrite_url_host};
 use mangadl_extractors::http::{build_http_client, header_map_from_pairs};
 use mangadl_extractors::{
-    ExtractorContext, build_cookie_header_for_url, clean_site_name, fetch_chapter_pages,
-    fetch_gallery_page_image,
+    BrowserBackend, ExtractorContext, build_cookie_header_for_url, clean_site_name,
+    fetch_chapter_pages, fetch_gallery_page_image,
 };
 use mangadl_media::exporter::{ComicInfo, export_chapter};
 use mangadl_media::validate::{check_disk_space, generate_thumbnail, validate_image_bytes, write_bytes_atomic};
@@ -189,6 +189,7 @@ struct ServiceInner {
     paused_jobs: Mutex<HashSet<i64>>,
     cancelled_jobs: Mutex<HashSet<i64>>,
     host_limiter: Arc<AdaptiveHostLimiter>,
+    custom_backend: Mutex<Option<Arc<dyn BrowserBackend>>>,
     job_logs: Mutex<HashMap<i64, Vec<JobLogEntry>>>,
 }
 
@@ -214,9 +215,21 @@ impl DownloaderService {
                 paused_jobs: Mutex::new(HashSet::new()),
                 cancelled_jobs: Mutex::new(HashSet::new()),
                 host_limiter: Arc::new(AdaptiveHostLimiter::new()),
+                custom_backend: Mutex::new(None),
                 job_logs: Mutex::new(HashMap::new()),
             }),
         }
+    }
+
+    pub async fn set_browser_backend(&self, backend: Arc<dyn BrowserBackend>) {
+        *self.inner.custom_backend.lock().await = Some(backend);
+    }
+
+    async fn resolve_browser_backend(&self, allow_private: bool) -> Arc<dyn BrowserBackend> {
+        if let Some(custom) = self.inner.custom_backend.lock().await.clone() {
+            return custom;
+        }
+        Arc::new(CdpBrowserBackend::new(self.browser_pool.clone(), allow_private))
     }
 
     pub async fn start(&self) {
@@ -1121,7 +1134,7 @@ impl DownloaderService {
                 self.log_job(job_id, "info", format!("Đang phân tích trang ảnh: {chapter_url}"))
                     .await;
 
-                let backend = Arc::new(CdpBrowserBackend::new(self.browser_pool.clone(), allow_private));
+                let backend = self.resolve_browser_backend(allow_private).await;
                 let ctx = ExtractorContext::new(self.cookies.clone(), allow_private)
                     .with_browser(backend)
                     .with_host_limiter(self.inner.host_limiter.clone(), site_max_conn)
@@ -2019,7 +2032,12 @@ impl DownloaderService {
                                 };
                             }
                         } else {
-                            match download_via_browser(&self.browser_pool, &img_url, Some(chapter_url), allow_private).await {
+                            let browser_res = if let Some(custom) = self.inner.custom_backend.lock().await.clone() {
+                                custom.download_image(&img_url, Some(chapter_url)).await
+                            } else {
+                                download_via_browser(&self.browser_pool, &img_url, Some(chapter_url), allow_private).await
+                            };
+                            match browser_res {
                                 Ok(pw_bytes) => {
                                     return self
                                         .persist_valid_image(
