@@ -474,7 +474,7 @@ impl DownloaderService {
         } else {
             input.series_title.trim().to_string()
         };
-        let series_slug = slugify_vi(&series_title, 100);
+        let series_slug = slugify_vi(&series_title, 70);
         let domain = clean_site_name(&series_url);
 
         let dl_root = settings
@@ -2229,7 +2229,12 @@ impl DownloaderService {
 
         let dest = chapter_folder.join(format!("{idx:04}.{}", val.ext));
         if let Err(e) = write_bytes_atomic(&dest, data) {
-            return self.fail_image(job_id, idx, attempts, "DISK_FULL", &e.to_string()).await;
+            let code = if e.kind() == std::io::ErrorKind::StorageFull || e.raw_os_error() == Some(112) {
+                "DISK_FULL"
+            } else {
+                "EXPORT_FAILED"
+            };
+            return self.fail_image(job_id, idx, attempts, code, &e.to_string()).await;
         }
         let thumb_path = self.paths.thumbs_dir.join(job_id.to_string()).join(format!("{idx}.jpg"));
         let dc = dest.clone();
