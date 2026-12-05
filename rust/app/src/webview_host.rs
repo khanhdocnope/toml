@@ -406,28 +406,6 @@ mod imp {
                         if is_clean {
                             saw_clean_page = true;
                         }
-
-                        let has_cf = last_entries.iter().any(|c| c.name == "cf_clearance");
-                        if has_cf && saw_clean_page {
-                            tokio::time::sleep(Duration::from_millis(400)).await;
-                            let (ctx, crx) = oneshot::channel();
-                            if self
-                                .proxy
-                                .send_event(AppEvent::CollectVerifyCookies {
-                                    session_id,
-                                    target_url: url.to_string(),
-                                    reply_tx: ctx,
-                                })
-                                .is_ok()
-                                && let Ok(raw_cookies) = crx.await
-                            {
-                                let refreshed = from_wry_cookies(raw_cookies, &domain);
-                                if !refreshed.is_empty() {
-                                    last_entries = refreshed;
-                                }
-                            }
-                            break;
-                        }
                     }
                 } else {
                     // Verify webview closed unexpectedly

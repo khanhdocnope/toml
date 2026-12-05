@@ -66,7 +66,7 @@ export async function runInAppVerifyModal(url, timeoutSec, requestFn) {
         el('h3', { className: 'modal-title', text: `Xác minh: ${domainLabel}` }),
         el('div', {
           className: 'text-sm muted',
-          text: 'Thao tác trực tiếp bên dưới. Cửa sổ sẽ tự đóng khi nhận đủ cookie.',
+          text: 'Thao tác trực tiếp bên dưới, sau đó bấm Hoàn tất & Lưu cookies.',
         }),
       ]),
       el('div', { className: 'toolbar-cluster' }, [btnFinish, btnCancel]),
