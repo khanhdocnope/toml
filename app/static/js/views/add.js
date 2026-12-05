@@ -166,7 +166,18 @@ export function mountAddView(container, { onNavigate } = {}) {
       selectedKeys.clear();
     }
 
-    // 4. Unknown kind
+    // 4. Listing or Unknown kind
+    if (res.kind === 'listing') {
+      container.appendChild(
+        el('div', { className: 'alert-box warn' }, [
+          el('div', { className: 'alert-title', text: t('add.listingTitle') }),
+          el('div', { text: res.title ? `${res.title}` : (res.url || '') }),
+          el('div', { className: 'alert-hint', text: t('add.listingHint') }),
+        ])
+      );
+      return;
+    }
+
     if (res.kind === 'unknown') {
       const unknownActions = [];
       if (state.urlInput) {

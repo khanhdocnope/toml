@@ -491,6 +491,14 @@ fn normalize_candidate_url(raw_url: &str, base_url: &str) -> Option<String> {
     Some(full.into())
 }
 
+fn candidate_in_reader_region(c: &ImageCandidate) -> bool {
+    READER_HINT_RE.is_match(&c.ancestor_text)
+        || READER_HINT_RE.is_match(&c.parent_key)
+        || Url::parse(&c.url)
+            .ok()
+            .is_some_and(|u| READER_HINT_RE.is_match(&u.path().to_ascii_lowercase()))
+}
+
 fn score_cluster(items: &[ImageCandidate]) -> f64 {
     let count = items.len();
     if count == 0 {
@@ -511,13 +519,7 @@ fn score_cluster(items: &[ImageCandidate]) -> f64 {
         return -999.0;
     }
 
-    let has_reader_hint = items.iter().any(|c| {
-        READER_HINT_RE.is_match(&c.ancestor_text)
-            || READER_HINT_RE.is_match(&c.parent_key)
-            || Url::parse(&c.url)
-                .ok()
-                .is_some_and(|u| READER_HINT_RE.is_match(&u.path().to_ascii_lowercase()))
-    });
+    let has_reader_hint = items.iter().any(candidate_in_reader_region);
     let nav_count = items.iter().filter(|c| c.is_nav_link).count();
     if count >= 3 && !has_reader_hint && (nav_count as f64 / count_f) >= 0.8 {
         return -999.0;
@@ -858,8 +860,22 @@ fn template_tail_prefix(path_tpl: &str) -> &str {
     last.split("{n}").next().unwrap_or("")
 }
 
-    // 2) Trang đọc: URL hiện tại chính là một phần tử của dãy (chỉ nhận khi prefix hợp lệ và có >= 2 trang liên kết).
+    // 2) Trang đọc: URL hiện tại chính là một phần tử của dãy (hỗ trợ cả trang 1 chỉ có link Next -> 2 kèm chỉ số "1 of N").
     let mut cur_n = 0usize;
+    let doc_page_text = doc
+        .root_element()
+        .text()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let has_paged_of_hint = PAGED_OF_RE.captures(&doc_page_text).is_some_and(|caps| {
+        matches!(
+            (caps[1].parse::<usize>(), caps[2].parse::<usize>()),
+            (Ok(c), Ok(t)) if c >= 1 && c <= t && (2..=2000).contains(&t)
+        )
+    });
     if chosen.is_none()
         && let Some((cpt, cqt, n)) = seq_template(&parsed)
         && (1..=2000).contains(&n)
@@ -867,7 +883,7 @@ fn template_tail_prefix(path_tpl: &str) -> &str {
         && let Some(g) = index.get(&(cpt, cqt)).map(|&i| &groups[i])
         && !g.bad
         && (!g.paginator_like() || g.img_majority())
-        && g.nums.len() >= 2
+        && (g.nums.len() >= 2 || (n == 1 && g.nums.contains(&2) && has_paged_of_hint))
         && (g.img_majority()
             || g.nums.contains(&1)
             || g.nums.iter().any(|&k| k + 1 == n || k == n + 1))
@@ -912,16 +928,9 @@ fn template_tail_prefix(path_tpl: &str) -> &str {
         format!("{origin}{}{}", g.path_tpl, if trailing { "/" } else { "" })
     };
 
-    let page_text = doc
-        .root_element()
-        .text()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    // Tái sử dụng doc_page_text đã chuẩn hoá ở trên để tách tổng số trang.
     let mut indicated_total = 0usize;
-    if let Some(caps) = PAGED_OF_RE.captures(&page_text)
+    if let Some(caps) = PAGED_OF_RE.captures(&doc_page_text)
         && let (Ok(cur_v), Ok(tot_v)) = (caps[1].parse::<usize>(), caps[2].parse::<usize>())
         && cur_v >= 1
         && cur_v <= tot_v
@@ -930,7 +939,7 @@ fn template_tail_prefix(path_tpl: &str) -> &str {
         indicated_total = indicated_total.max(tot_v);
     }
     if is_overview
-        && let Some(caps) = TOTAL_PAGES_RE.captures(&page_text)
+        && let Some(caps) = TOTAL_PAGES_RE.captures(&doc_page_text)
         && let Ok(tot_v) = caps[1].parse::<usize>()
         && (2..=2000).contains(&tot_v)
     {
@@ -1088,7 +1097,62 @@ pub fn pick_gallery_page_image(
             }
         }
     }
+    // Khi không có số trang ở tên file, ưu tiên ảnh cùng cluster (host + thư mục + prefix) với mẫu đã thấy ở trang trước.
+    if !baseline_samples.is_empty() {
+        let mut baseline_clusters: HashSet<ClusterKey> = HashSet::new();
+        for sample in baseline_samples {
+            if let Some(first) = sample.first() {
+                baseline_clusters.insert(cluster_key(first));
+            }
+        }
+        if let Some(matched) = pool
+            .iter()
+            .find(|u| baseline_clusters.contains(&cluster_key(u)))
+        {
+            return Some((*matched).clone());
+        }
+    }
     Some(pool[0].clone())
+}
+
+/// Trích tổng số trang được khai báo rõ trên HTML (`Page 1 of 24`, `24 pages`, `24 trang`).
+pub fn extract_declared_total_pages(doc: &Html) -> Option<usize> {
+    let text = doc
+        .root_element()
+        .text()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut best: Option<usize> = None;
+    if let Some(caps) = PAGED_OF_RE.captures(&text)
+        && let (Ok(c), Ok(t)) = (caps[1].parse::<usize>(), caps[2].parse::<usize>())
+        && c >= 1
+        && c <= t
+        && (2..=2000).contains(&t)
+    {
+        best = Some(t);
+    }
+    if let Some(caps) = TOTAL_PAGES_RE.captures(&text)
+        && let Ok(t) = caps[1].parse::<usize>()
+        && (2..=2000).contains(&t)
+    {
+        best = Some(best.map_or(t, |b| b.max(t)));
+    }
+    best
+}
+
+/// Kiểm tra nhanh trang có thanh phân trang danh mục (`/page/2/`, `?page=2`) hoặc lưới nhiều thẻ nav (`>= 3`).
+pub fn extract_nav_card_count(html: &str, base_url: &str) -> usize {
+    let Some((_, _, scored)) = extract_scored_clusters(html, base_url) else {
+        return 0;
+    };
+    scored
+        .into_iter()
+        .flat_map(|(_, _, items)| items)
+        .filter(|c| c.is_nav_link && !is_small_candidate(c) && !has_negative_signal(&c.meta_text, &c.url))
+        .count()
 }
 
 /// Extract distinct `host[:port]` entries in order of first appearance from observed image URLs.
@@ -1584,10 +1648,13 @@ pub fn extract_paged_gallery_candidates(html: &str, base_url: &str) -> Vec<Strin
     }
 
     kept_all.sort_by(|a, b| {
+        let reader_a = candidate_in_reader_region(&a.1) && !a.1.is_nav_link;
+        let reader_b = candidate_in_reader_region(&b.1) && !b.1.is_nav_link;
         let area_a = a.1.width.unwrap_or(0) as u64 * a.1.height.unwrap_or(0) as u64;
         let area_b = b.1.width.unwrap_or(0) as u64 * b.1.height.unwrap_or(0) as u64;
-        area_b
-            .cmp(&area_a)
+        reader_b
+            .cmp(&reader_a)
+            .then_with(|| area_b.cmp(&area_a))
             .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
             .then_with(|| a.1.dom_order.cmp(&b.1.dom_order))
     });

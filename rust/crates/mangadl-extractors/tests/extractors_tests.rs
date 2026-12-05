@@ -872,11 +872,100 @@ async fn convention_archive_url_does_not_trigger_paged_gallery_or_404_storm() {
         .fetch_metadata(&format!("http://{addr}/convention/c106/"), &ctx)
         .await
         .unwrap();
-    assert_eq!(meta.kind, "unknown");
+    assert_eq!(meta.kind, "listing");
+
+    let ch_err = ext
+        .fetch_chapter_pages(&format!("http://{addr}/convention/c106/"), &ctx)
+        .await
+        .unwrap_err();
+    assert_eq!(ch_err.code, ErrorCode::NoImages);
 
     let err = ext
         .fetch_chapter_pages(&format!("http://{addr}/blocked"), &ctx)
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::Http403);
+}
+
+#[test]
+fn paged_gallery_next_only_page_one_and_reader_container_priority() {
+    use mangadl_extractors::candidates::extract_paged_gallery_candidates;
+
+    let p1_next_only = r#"
+    <html><body>
+      <div>1 / 4</div>
+      <a href="/g/687956/2/"><img src="https://i.example.test/687956/1.jpg"></a>
+    </body></html>"#;
+    let info = detect_paged_gallery(&Html::parse_document(p1_next_only), "https://nhentai.net/g/687956/1/").unwrap();
+    assert_eq!(info.total_pages, 4);
+    assert_eq!(info.page_urls[3], "https://nhentai.net/g/687956/4/");
+
+    let reader_vs_sidebar = r#"
+    <html><body>
+      <div class="sidebar">
+        <img src="https://cdn.example.test/ads/promo_big.jpg" width="400" height="600" />
+      </div>
+      <div id="image-container" class="reading-content">
+        <img src="https://cdn.example.test/chapters/p3.webp" />
+      </div>
+    </body></html>"#;
+    let cands = extract_paged_gallery_candidates(reader_vs_sidebar, "https://site.test/read/3/");
+    assert_eq!(cands.first().map(String::as_str), Some("https://cdn.example.test/chapters/p3.webp"));
+}
+
+#[tokio::test]
+async fn suspicious_single_image_escalates_to_browser_backend() {
+    use async_trait::async_trait;
+    use mangadl_core::errors::AppError;
+    use mangadl_extractors::{BrowserBackend, BrowserChapterResult};
+
+    struct MockBrowser;
+
+    #[async_trait]
+    impl BrowserBackend for MockBrowser {
+        async fn fetch_series_html(&self, url: &str) -> Result<(String, String), AppError> {
+            let thumbs = (1..=4)
+                .map(|i| format!(r#"<a href="/g/999/{i}/"><img src="/t/{i}.jpg"></a>"#))
+                .collect::<String>();
+            Ok((format!("<html><body><h1>Gallery</h1><div>4 pages</div>{thumbs}</body></html>"), url.to_string()))
+        }
+
+        async fn extract_chapter(&self, url: &str) -> Result<BrowserChapterResult, AppError> {
+            Ok(BrowserChapterResult {
+                pages: vec![
+                    "https://cdn.test/1.jpg".into(),
+                    "https://cdn.test/2.jpg".into(),
+                    "https://cdn.test/3.jpg".into(),
+                    "https://cdn.test/4.jpg".into(),
+                ],
+                confidence: 0.9,
+                reading_mode: "paged".into(),
+                title: "Gallery".into(),
+                final_url: url.to_string(),
+                mode: "mock".into(),
+                derived_gallery: false,
+                largest_image_url: String::new(),
+            })
+        }
+    }
+
+    let app = Router::new().route(
+        "/g/999/",
+        get(|| async {
+            AxumHtml(r#"<html><body><h1>Gallery</h1><div>24 pages</div><div class="reader"><img src="https://cdn.test/cover.jpg" width="600" height="900"></div></body></html>"#)
+        }),
+    );
+    let ls = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = ls.local_addr().unwrap();
+    tokio::spawn(async move { let _ = axum::serve(ls, app).await; });
+
+    let tmp = std::env::temp_dir().join("mangadl_extractors_test_cookies_escalate");
+    let ctx = ExtractorContext::new(CookieStore::new(&tmp), true).with_browser(Arc::new(MockBrowser));
+    let meta = GenericExtractor::new()
+        .fetch_metadata(&format!("http://{addr}/g/999/"), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(meta.kind, "chapter");
+    assert_eq!(meta.reading_mode, "paged");
+    assert_eq!(meta.image_count, Some(4));
 }

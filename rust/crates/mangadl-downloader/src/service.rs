@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, Notify, Semaphore};
@@ -1460,7 +1461,11 @@ impl DownloaderService {
                 .with_browser(rolling_backend)
                 .with_host_limiter(self.inner.host_limiter.clone(), site_max_conn)
                 .with_site_jitter(delay_min, delay_max);
+            let is_rolling_job = !rolling_page_urls.is_empty();
             let rolling_page_urls = Arc::new(rolling_page_urls);
+            let rolling_streak = Arc::new(AtomicUsize::new(0));
+            let rolling_aborted = Arc::new(AtomicBool::new(false));
+            let rolling_abort_reason: Arc<Mutex<Option<(String, String)>>> = Arc::new(Mutex::new(None));
 
             let futs = pending_rows.into_iter().map(|row| {
                 let svc = self.clone();
@@ -1481,6 +1486,9 @@ impl DownloaderService {
                 let rolling_samples = rolling_samples.clone();
                 let rolling_ctx = rolling_ctx.clone();
                 let rolling_page_urls = rolling_page_urls.clone();
+                let rolling_streak = rolling_streak.clone();
+                let rolling_aborted = rolling_aborted.clone();
+                let rolling_abort_reason = rolling_abort_reason.clone();
 
                 async move {
                     let Ok(_permit) = image_sem.acquire().await else {
@@ -1491,6 +1499,30 @@ impl DownloaderService {
                     }
 
                     let mut target_url = row.url.clone();
+                    let is_rolling_row = is_rolling_job && target_url.starts_with(GALLERY_PAGE_PREFIX);
+                    if is_rolling_row && rolling_aborted.load(Ordering::Relaxed) {
+                        let (acode, amsg) = rolling_abort_reason
+                            .lock()
+                            .await
+                            .clone()
+                            .unwrap_or_else(|| (
+                                "HTTP_403".into(),
+                                "Đã ngắt sớm chế độ cuốn chiếu do lỗi/trùng ảnh liên tiếp.".into(),
+                            ));
+                        let outcome = svc
+                            .fail_image(job_id, row.idx, row.attempts, &acode, &amsg)
+                            .await;
+                        let _guard = counter_lock.lock().await;
+                        if let ImageOutcome::Failed(code, msg) = outcome {
+                            *failed_count.lock().await += 1;
+                            let mut fe = first_error.lock().await;
+                            if fe.is_none() {
+                                *fe = Some((code, msg));
+                            }
+                        }
+                        return;
+                    }
+
                     let mut page_referer = rolling_page_urls
                         .get(row.idx.saturating_sub(1) as usize)
                         .cloned();
@@ -1507,8 +1539,14 @@ impl DownloaderService {
                         )
                         .await
                         {
-                            Ok((resolved_img, _cands)) => {
+                            Ok((resolved_img, cands)) => {
                                 target_url = resolved_img.clone();
+                                if !cands.is_empty() {
+                                    let mut rs = rolling_samples.lock().await;
+                                    if rs.len() < 8 {
+                                        rs.push(cands);
+                                    }
+                                }
                                 let _ = svc
                                     .db
                                     .update_image(
@@ -1531,6 +1569,22 @@ impl DownloaderService {
                                 }
                             }
                             Err(e) => {
+                                if matches!(e.code, ErrorCode::Http404 | ErrorCode::Http403 | ErrorCode::CloudflareChallenge) {
+                                    let n = rolling_streak.fetch_add(1, Ordering::SeqCst) + 1;
+                                    if n >= 3 && !rolling_aborted.swap(true, Ordering::SeqCst) {
+                                        *rolling_abort_reason.lock().await =
+                                            Some((e.code.as_str().to_string(), e.message.clone()));
+                                        svc.log_job(
+                                            job_id,
+                                            "warn",
+                                            format!(
+                                                "Phát hiện {n} trang liên tiếp lỗi [{}] — ngắt sớm chế độ cuốn chiếu.",
+                                                e.code.as_str()
+                                            ),
+                                        )
+                                        .await;
+                                    }
+                                }
                                 let outcome = svc
                                     .fail_image(job_id, row.idx, row.attempts + 1, e.code.as_str(), &e.message)
                                     .await;
@@ -1586,6 +1640,45 @@ impl DownloaderService {
                             &tok,
                         )
                         .await;
+
+                    if is_rolling_row {
+                        match &outcome {
+                            ImageOutcome::Done => {
+                                rolling_streak.store(0, Ordering::Relaxed);
+                            }
+                            ImageOutcome::Skipped => {
+                                let n = rolling_streak.fetch_add(1, Ordering::SeqCst) + 1;
+                                if n >= 3 && !rolling_aborted.swap(true, Ordering::SeqCst) {
+                                    *rolling_abort_reason.lock().await = (
+                                        "NO_IMAGES".into(),
+                                        "Ngắt sớm: liên tiếp nhiều trang tải trùng cùng 1 ảnh (SHA-256).".into(),
+                                    )
+                                        .into();
+                                    svc.log_job(
+                                        job_id,
+                                        "warn",
+                                        format!("Phát hiện {n} trang liên tiếp trùng ảnh SHA-256 — ngắt sớm chế độ cuốn chiếu."),
+                                    )
+                                    .await;
+                                }
+                            }
+                            ImageOutcome::Failed(code, msg)
+                                if matches!(code.as_str(), "HTTP_404" | "HTTP_403") =>
+                            {
+                                let n = rolling_streak.fetch_add(1, Ordering::SeqCst) + 1;
+                                if n >= 3 && !rolling_aborted.swap(true, Ordering::SeqCst) {
+                                    *rolling_abort_reason.lock().await = Some((code.clone(), msg.clone()));
+                                    svc.log_job(
+                                        job_id,
+                                        "warn",
+                                        format!("Phát hiện {n} trang liên tiếp [{code}] — ngắt sớm chế độ cuốn chiếu."),
+                                    )
+                                    .await;
+                                }
+                            }
+                            ImageOutcome::Failed(_, _) => {}
+                        }
+                    }
 
                     let _guard = counter_lock.lock().await;
                     match outcome {

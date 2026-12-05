@@ -1,4 +1,5 @@
 pub mod candidates;
+pub mod classifier;
 pub mod generic;
 pub mod http;
 pub mod mangadex;
@@ -113,6 +114,69 @@ pub fn is_crowdsec_or_ip_ban(html: &str) -> bool {
     }
     let lower = html.to_ascii_lowercase();
     lower.contains("crowdsec") || lower.contains("you are unable to visit the website")
+}
+
+pub fn is_age_gate(html: &str) -> bool {
+    if html.is_empty() {
+        return false;
+    }
+    let lower = html.to_ascii_lowercase();
+    let age_phrase = lower.contains("are you 18")
+        || lower.contains("over 18")
+        || lower.contains("18 years")
+        || lower.contains("adult content")
+        || lower.contains("mature content")
+        || lower.contains("confirm your age");
+    let gate_action = lower.contains("i am 18")
+        || lower.contains("yes, i'm 18")
+        || lower.contains("enter site")
+        || lower.contains("continue to")
+        || lower.contains("age-gate")
+        || lower.contains("age_gate")
+        || lower.contains("agegate");
+    age_phrase && gate_action
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockOrGate {
+    CrowdSecBan,
+    CloudflareChallenge,
+    AgeGate,
+}
+
+pub fn detect_block_or_gate(html: &str, status_code: u16) -> Option<BlockOrGate> {
+    if is_crowdsec_or_ip_ban(html) {
+        return Some(BlockOrGate::CrowdSecBan);
+    }
+    if is_cloudflare_challenge(html, status_code) || status_code == 403 || status_code == 503 {
+        return Some(BlockOrGate::CloudflareChallenge);
+    }
+    if is_age_gate(html) {
+        return Some(BlockOrGate::AgeGate);
+    }
+    None
+}
+
+pub fn firewall_block_error(html: &str, status_code: u16, url: &str) -> AppError {
+    let domain = clean_site_name(url);
+    match detect_block_or_gate(html, status_code) {
+        Some(BlockOrGate::CrowdSecBan) => AppError::new(ErrorCode::Http403)
+            .with_message(format!(
+                "IP tạm thời bị tường lửa {domain} chặn (CrowdSec / Access Forbidden)."
+            ))
+            .with_hint("Tạm dừng, đổi IP/mạng hoặc chờ gỡ chặn trước khi thử lại.")
+            .with_http_status(403),
+        Some(BlockOrGate::AgeGate) => AppError::new(ErrorCode::Http403)
+            .with_message(format!("Trang {domain} đang chặn xác nhận tuổi (18+)."))
+            .with_hint("Mở trình duyệt xác minh để xác nhận 18+ và lưu cookies cho domain này.")
+            .with_http_status(403),
+        _ => AppError::new(ErrorCode::CloudflareChallenge)
+            .with_message(format!("Trang {domain} yêu cầu xác minh Cloudflare."))
+            .with_hint(
+                "Mở Cài đặt -> Cookies, thêm hoặc cập nhật cookies cho domain này rồi thử lại.",
+            )
+            .with_http_status(403),
+    }
 }
 
 pub fn is_cloudflare_challenge(html: &str, status_code: u16) -> bool {

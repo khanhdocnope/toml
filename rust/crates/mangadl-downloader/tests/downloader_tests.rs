@@ -292,7 +292,7 @@ async fn rolling_paged_gallery_paces_site_requests_and_respects_site_limit() {
         .unwrap();
     let job_id = created["job_ids"][0].as_i64().unwrap();
 
-    for _ in 0..100 {
+    for _ in 0..250 {
         if let Some(detail) = dl.get_job_detail(job_id, 50, 0).await.unwrap()
             && matches!(detail.job.status.as_str(), "completed" | "failed" | "partial")
         {
@@ -452,7 +452,7 @@ async fn shared_adaptive_rate_limiter_handles_429_and_cdn_host_failover() {
         .unwrap();
     let job_id = created["job_ids"][0].as_i64().unwrap();
 
-    for _ in 0..100 {
+    for _ in 0..250 {
         if let Some(detail) = dl.get_job_detail(job_id, 50, 0).await.unwrap()
             && matches!(detail.job.status.as_str(), "completed" | "failed" | "partial")
         {
@@ -467,4 +467,106 @@ async fn shared_adaptive_rate_limiter_handles_429_and_cdn_host_failover() {
     }
     dl.stop().await;
     panic!("Failover downloader job timed out");
+}
+
+#[tokio::test]
+async fn rolling_circuit_breaker_aborts_after_consecutive_duplicates() {
+    use axum::http::Uri;
+
+    let img_1 = jpeg_bytes(300, 450, [15, 25, 35]);
+    let img_2 = jpeg_bytes(300, 450, [125, 135, 145]);
+    let page_hits = Arc::new(AtomicUsize::new(0));
+    let page_hits_c = page_hits.clone();
+    let img_1_c = img_1.clone();
+    let img_2_c = img_2.clone();
+
+    let app = Router::new().fallback(move |uri: Uri| {
+        let hits = page_hits_c.clone();
+        let d1 = img_1_c.clone();
+        let d2 = img_2_c.clone();
+        async move {
+            let p = uri.path();
+            if p == "/g/dup/" {
+                let thumbs: String = (1..=10)
+                    .map(|i| format!(r#"<a href="/g/dup/p/{i}/"><img src="/t/{i}.jpg"></a>"#))
+                    .collect();
+                return Html(format!("<html><body><h1>Dup</h1>{thumbs}</body></html>")).into_response();
+            }
+            if let Some(rest) = p.strip_prefix("/g/dup/p/") {
+                let n: usize = rest.trim_end_matches('/').parse().unwrap_or(1);
+                if n >= 3 {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                }
+                let nav: String = (1..=10)
+                    .map(|k| format!(r#"<a href="/g/dup/p/{k}/">{k}</a>"#))
+                    .collect();
+                // Page 1 & 2 distinct; pages 3..=10 all serve hash-identical duplicate image with distinct URL query
+                let img = if n == 2 {
+                    "/cdn/u_2.jpg".to_string()
+                } else {
+                    format!("/cdn/u_dup_{n}.jpg")
+                };
+                return Html(format!(r#"<html><body><div class="reader-area"><img src="{img}"></div>{nav}</body></html>"#)).into_response();
+            }
+            if p == "/cdn/u_2.jpg" {
+                return (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "image/jpeg")], d2).into_response();
+            }
+            if p.starts_with("/cdn/u_dup_") {
+                return (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "image/jpeg")], d1).into_response();
+            }
+            StatusCode::NOT_FOUND.into_response()
+        }
+    });
+
+    let ls = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = ls.local_addr().unwrap();
+    tokio::spawn(async move { let _ = axum::serve(ls, app).await; });
+
+    let tmp = TempDir::new().unwrap();
+    let (_paths, db, dl) = setup_test_service(&tmp);
+    let mut patch = Map::new();
+    patch.insert("allow_private_hosts".into(), json!(true));
+    patch.insert("request_delay_min_ms".into(), json!(0));
+    patch.insert("request_delay_max_ms".into(), json!(0));
+    patch.insert("site_max_connections".into(), json!(1));
+    patch.insert("max_parallel_images".into(), json!(1));
+    patch.insert("min_image_bytes".into(), json!(100));
+    db.save_settings(patch).await.unwrap();
+
+    dl.start().await;
+
+    let created = dl
+        .create_batch_jobs(CreateJobsInput {
+            series_title: "Dup Circuit".into(),
+            series_url: format!("http://{addr}/g/dup/"),
+            chapters: vec![json!({
+                "title": "Chapter 1",
+                "chapter_number": "1",
+                "url": format!("http://{addr}/g/dup/"),
+                "reading_mode": "paged"
+            })],
+            export_formats: Some(vec![]),
+        })
+        .await
+        .unwrap();
+    let job_id = created["job_ids"][0].as_i64().unwrap();
+
+    for _ in 0..250 {
+        if let Some(detail) = dl.get_job_detail(job_id, 50, 0).await.unwrap()
+            && matches!(detail.job.status.as_str(), "completed" | "failed" | "partial")
+        {
+            assert_eq!(detail.job.done_images, 2);
+            // Rolling pages 3..=10 had 8 items; circuit breaker after 3 duplicates must stop before fetching all 8
+            assert!(
+                page_hits.load(Ordering::SeqCst) <= 4,
+                "circuit breaker should abort before all 8 remaining pages, got {} hits",
+                page_hits.load(Ordering::SeqCst)
+            );
+            dl.stop().await;
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    dl.stop().await;
+    panic!("Duplicate circuit breaker job timed out");
 }

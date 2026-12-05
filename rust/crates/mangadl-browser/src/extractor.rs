@@ -19,7 +19,7 @@ use mangadl_extractors::candidates::{
 use mangadl_extractors::http::{build_http_client, header_map_from_pairs};
 use mangadl_extractors::{
     BrowserBackend, BrowserChapterResult, build_cookie_header_for_url, clean_site_name,
-    get_domain_user_agent, is_cloudflare_challenge,
+    firewall_block_error, get_domain_user_agent, is_cloudflare_challenge, is_crowdsec_or_ip_ban,
 };
 use regex::Regex;
 use reqwest::header::{COOKIE, HeaderValue};
@@ -605,6 +605,9 @@ impl BrowserBackend for CdpBrowserBackend {
 
         tokio::time::sleep(Duration::from_millis(1000)).await;
         let mut html = guard.page.content().await.unwrap_or_default();
+        if is_crowdsec_or_ip_ban(&html) {
+            return Err(firewall_block_error(&html, 403, url));
+        }
         if is_cloudflare_challenge(&html, 200) {
             tokio::time::sleep(Duration::from_millis(2500)).await;
             html = guard.page.content().await.unwrap_or_default();
@@ -743,6 +746,13 @@ impl BrowserBackend for CdpBrowserBackend {
 
         tokio::time::sleep(Duration::from_millis(1200)).await;
         let mut initial_html = guard.page.content().await.unwrap_or_default();
+        if is_crowdsec_or_ip_ban(&initial_html) {
+            if let Some((t1, t2)) = net_task {
+                t1.abort();
+                t2.abort();
+            }
+            return Err(firewall_block_error(&initial_html, 403, url));
+        }
         if is_cloudflare_challenge(&initial_html, 200) {
             tokio::time::sleep(Duration::from_millis(2500)).await;
             initial_html = guard.page.content().await.unwrap_or_default();

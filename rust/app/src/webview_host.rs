@@ -24,7 +24,8 @@ mod imp {
         extract_image_candidates,
     };
     use mangadl_extractors::{
-        BrowserBackend, BrowserChapterResult, clean_site_name, is_cloudflare_challenge,
+        BrowserBackend, BrowserChapterResult, clean_site_name, firewall_block_error,
+        is_cloudflare_challenge, is_crowdsec_or_ip_ban,
     };
     use scraper::Html;
     use std::collections::HashMap;
@@ -592,6 +593,9 @@ mod imp {
                 title = t.to_string();
             }
 
+            if is_crowdsec_or_ip_ban(&html) {
+                return Err(firewall_block_error(&html, 403, &final_url));
+            }
             if is_cloudflare_challenge(&html, 200) || has_cloudflare_marker(&html, &title, &final_url) {
                 return Err(AppError::new(ErrorCode::CloudflareChallenge)
                     .with_message(format!("Trang {domain} yêu cầu xác minh Cloudflare."))
