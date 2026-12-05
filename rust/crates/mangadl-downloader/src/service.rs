@@ -58,7 +58,7 @@ pub struct EnrichedJob {
     pub exports: Vec<ExportRow>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobLogEntry {
     pub job_id: i64,
     pub level: String,
@@ -298,18 +298,75 @@ impl DownloaderService {
                 buf.drain(..excess);
             }
         }
+        let logs_dir = self.paths.logs_dir.clone();
+        let entry_disk = entry.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            use std::io::Write;
+            let _ = std::fs::create_dir_all(&logs_dir);
+            let job_log_path = logs_dir.join(format!("job-{}.log", entry_disk.job_id));
+            if let Ok(json_line) = serde_json::to_string(&entry_disk)
+                && let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&job_log_path)
+            {
+                let _ = writeln!(f, "{json_line}");
+            }
+            let app_log_path = logs_dir.join("app.log");
+            if let Ok(meta) = std::fs::metadata(&app_log_path)
+                && meta.len() > 5 * 1024 * 1024
+            {
+                let _ = std::fs::rename(&app_log_path, logs_dir.join("app.log.1"));
+            }
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&app_log_path)
+            {
+                let _ = writeln!(
+                    f,
+                    "[{}] [{}] [job#{}] {}",
+                    entry_disk.time,
+                    entry_disk.level.to_ascii_uppercase(),
+                    entry_disk.job_id,
+                    entry_disk.message
+                );
+            }
+        })
+        .await;
         self.event_bus
             .emit("log", serde_json::to_value(&entry).unwrap_or(Value::Null));
     }
 
     async fn get_job_logs(&self, job_id: i64) -> Vec<JobLogEntry> {
-        self.inner
+        let mem = self
+            .inner
             .job_logs
             .lock()
             .await
             .get(&job_id)
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if !mem.is_empty() {
+            return mem;
+        }
+        let job_log_path = self.paths.logs_dir.join(format!("job-{job_id}.log"));
+        tokio::task::spawn_blocking(move || {
+            let Ok(raw) = std::fs::read_to_string(&job_log_path) else {
+                return Vec::new();
+            };
+            let mut entries: Vec<JobLogEntry> = raw
+                .lines()
+                .filter_map(|line| serde_json::from_str::<JobLogEntry>(line).ok())
+                .collect();
+            if entries.len() > 200 {
+                let excess = entries.len() - 200;
+                entries.drain(..excess);
+            }
+            entries
+        })
+        .await
+        .unwrap_or_default()
     }
 
     async fn enrich_job(&self, job: Option<JobRow>) -> Option<EnrichedJob> {
@@ -1009,6 +1066,7 @@ impl DownloaderService {
             let _ = std::fs::remove_dir_all(&thumbs_dir);
         }
         self.inner.job_logs.lock().await.remove(&job_id);
+        let _ = std::fs::remove_file(self.paths.logs_dir.join(format!("job-{job_id}.log")));
         self.db.delete_job(job_id).await.unwrap_or(false)
     }
 
@@ -2230,6 +2288,10 @@ impl DownloaderService {
                 },
             )
             .await;
+        if code != "CANCELLED" {
+            self.log_job(job_id, "error", format!("Ảnh #{idx}: [{code}] {msg}"))
+                .await;
+        }
         self.event_bus.emit(
             "image.failed",
             json!({

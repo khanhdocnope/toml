@@ -251,8 +251,16 @@ export const api = {
     return request('/api/cookies/verify-browser/cancel', { method: 'POST' });
   },
 
-  // Health
+  // Health & Logs
   getHealth() {
     return request('/api/health');
+  },
+
+  getLogs() {
+    return request('/api/logs');
+  },
+
+  clearLogs() {
+    return request('/api/logs', { method: 'DELETE' });
   },
 };

@@ -155,6 +155,7 @@ pub fn router() -> Router<Wave1State> {
         .route("/api/thumbs/{job_id}/{idx}", get(get_thumbnail))
         .route("/api/open-folder", post(open_folder))
         .route("/api/pick-folder", post(pick_folder))
+        .route("/api/logs", get(get_app_logs).delete(clear_app_logs))
         .route("/api/cookies/verify-browser", post(verify_browser_cookies))
         .route(
             "/api/cookies/verify-browser/bounds",
@@ -879,6 +880,40 @@ async fn cancel_verify_browser_cookies(State(state): State<Wave1State>) -> Respo
         Json(json!({ "ok": true, "cancelled": wv_cancelled || cdp_cancelled })),
     )
         .into_response()
+}
+
+async fn get_app_logs(State(state): State<Wave1State>) -> Response {
+    let logs_dir = state.paths.logs_dir.clone();
+    let app_log = logs_dir.join("app.log");
+    let lines: Vec<String> = tokio::task::spawn_blocking(move || {
+        let Ok(raw) = std::fs::read_to_string(&app_log) else {
+            return Vec::new();
+        };
+        let mut all: Vec<String> = raw.lines().map(str::to_string).collect();
+        if all.len() > 300 {
+            all.drain(..all.len() - 300);
+        }
+        all
+    })
+    .await
+    .unwrap_or_default();
+    let text = lines.join("\n");
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "logs_dir": logs_dir.to_string_lossy(),
+            "lines": lines,
+            "text": text,
+        })),
+    )
+        .into_response()
+}
+
+async fn clear_app_logs(State(state): State<Wave1State>) -> Response {
+    let app_log = state.paths.logs_dir.join("app.log");
+    let _ = tokio::task::spawn_blocking(move || std::fs::remove_file(&app_log)).await;
+    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
 
 async fn stream_events(

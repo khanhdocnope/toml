@@ -69,14 +69,26 @@ export function mountQueueView(container, { onNavigate } = {}) {
     }
   }
 
+  function mergeJobLogs(activeLogs, liveLogs) {
+    const out = [];
+    const seen = new Set();
+    [...(Array.isArray(activeLogs) ? activeLogs : []), ...(Array.isArray(liveLogs) ? liveLogs : [])].forEach((entry) => {
+      const key = typeof entry === 'string'
+        ? entry
+        : `${entry.time || ''}|${entry.level || ''}|${entry.message || ''}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(entry);
+      }
+    });
+    return out;
+  }
+
   function renderDetailPanel(job, detail) {
     const active = detail && String(detail.id) === String(job.id) ? detail : job;
     const images = active.images || [];
     const failedImages = images.filter((img) => img.status === 'failed');
-    const logs = [
-      ...(Array.isArray(active.logs) ? active.logs : []),
-      ...(getState().jobLogs[String(job.id)] || []),
-    ];
+    const logs = mergeJobLogs(active.logs, getState().jobLogs[String(job.id)]);
 
     const seriesTitle = active.series_title || active.manga_title || '';
     const chapTitle = formatChapterLabel(active);
@@ -219,6 +231,19 @@ export function mountQueueView(container, { onNavigate } = {}) {
     const logSection = el('div', {}, [
       el('div', { className: 'detail-section-title' }, [
         el('span', { text: t('queue.logsTitle') }),
+        el('button', {
+          type: 'button',
+          className: 'btn btn-ghost btn-sm',
+          text: 'Copy log',
+          onClick: async () => {
+            const box = detailRefs?.logWrap?.querySelector('.log-box');
+            const txt = box ? Array.from(box.children).map((n) => n.textContent).join('\n') : '';
+            if (txt && navigator.clipboard?.writeText) {
+              await navigator.clipboard.writeText(txt).catch(() => {});
+              showToast({ type: 'ok', message: 'Đã copy nhật ký.' });
+            }
+          },
+        }),
       ]),
       el('div', { className: 'log-box' }, logs.length > 0
         ? logs.map((entry) => {
@@ -302,10 +327,7 @@ export function mountQueueView(container, { onNavigate } = {}) {
 
     const images = active.images || [];
     const failedImages = images.filter((img) => img.status === 'failed');
-    const logs = [
-      ...(Array.isArray(active.logs) ? active.logs : []),
-      ...(getState().jobLogs[String(job.id)] || []),
-    ];
+    const logs = mergeJobLogs(active.logs, getState().jobLogs[String(job.id)]);
 
     detailRefs.thumbTitleEl.textContent = t('queue.thumbsTitle', {
       done: active.done_images || 0,

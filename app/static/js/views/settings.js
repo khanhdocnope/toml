@@ -602,7 +602,83 @@ export function mountSettingsView(container) {
       el('div', { className: 'table-scroll-wrap' }, [cookiesTable]),
     ]);
 
-    container.appendChild(el('div', { className: 'settings-grid' }, [secDownload, secExportAndFilter, secCookies]));
+    let appLogsData = { logs_dir: '', lines: [], text: '' };
+    const logsBoxEl = el('div', { className: 'log-box', style: 'max-height: 260px;' }, [
+      el('div', { className: 'muted', text: 'Đang tải nhật ký…' }),
+    ]);
+
+    const renderLogLines = (data) => {
+      appLogsData = data || { logs_dir: '', lines: [], text: '' };
+      logsBoxEl.innerHTML = '';
+      const lines = Array.isArray(appLogsData.lines) ? appLogsData.lines : [];
+      if (lines.length === 0) {
+        logsBoxEl.appendChild(el('div', { className: 'muted', text: 'Chưa có nhật ký nào được ghi.' }));
+        return;
+      }
+      lines.forEach((line) => {
+        const cls = line.includes('[ERROR]') ? 'log-line-err' : line.includes('[WARN]') ? 'log-line-warn' : '';
+        logsBoxEl.appendChild(el('div', { className: cls, text: line }));
+      });
+      logsBoxEl.scrollTop = logsBoxEl.scrollHeight;
+    };
+
+    const refreshLogs = async () => {
+      try {
+        const data = await api.getLogs();
+        renderLogLines(data);
+      } catch (err) {
+        logsBoxEl.innerHTML = '';
+        logsBoxEl.appendChild(el('div', { className: 'log-line-err', text: `Không tải được log: ${err.message}` }));
+      }
+    };
+
+    const secLogs = el('section', { className: 'settings-section settings-section-full' }, [
+      el('div', { className: 'toolbar-between', style: 'margin-bottom:8px;' }, [
+        el('h2', { className: 'settings-section-title', style: 'margin:0;', text: 'Nhật ký lỗi & tải (data/logs/app.log)' }),
+        el('div', { className: 'toolbar-cluster' }, [
+          el('button', { type: 'button', className: 'btn btn-sm', text: 'Làm mới', onClick: refreshLogs }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-sm',
+            text: 'Copy log',
+            onClick: async () => {
+              if (appLogsData.text && navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(appLogsData.text).catch(() => {});
+                showToast({ type: 'ok', message: 'Đã copy toàn bộ log.' });
+              }
+            },
+          }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-sm',
+            text: 'Mở thư mục logs',
+            onClick: async () => {
+              if (appLogsData.logs_dir) {
+                try {
+                  await api.openFolder(appLogsData.logs_dir);
+                } catch (err) {
+                  showToast({ type: 'err', message: err.message });
+                }
+              }
+            },
+          }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-ghost btn-sm btn-danger-text',
+            text: 'Xoá log',
+            onClick: async () => {
+              await api.clearLogs();
+              renderLogLines({ logs_dir: appLogsData.logs_dir, lines: [], text: '' });
+              showToast({ type: 'ok', message: 'Đã xoá app.log.' });
+            },
+          }),
+        ]),
+      ]),
+      logsBoxEl,
+    ]);
+
+    container.appendChild(el('div', { className: 'settings-grid' }, [secDownload, secExportAndFilter, secCookies, secLogs]));
+    refreshLogs();
 
     // Sticky Save Bar (visible only when draft differs from saved)
     const btnStickySave = el('button', {
@@ -625,8 +701,19 @@ export function mountSettingsView(container) {
     container.appendChild(saveBarEl);
   }
 
+  let lastSettingsSig = null;
+  function computeSettingsSig(s) {
+    return JSON.stringify([s.settings || null, s.cookies || null]);
+  }
+
   loadAll();
   return {
-    update: render,
+    update: (s) => {
+      const nextSig = computeSettingsSig(s);
+      if (nextSig !== lastSettingsSig) {
+        lastSettingsSig = nextSig;
+        render();
+      }
+    },
   };
 }
