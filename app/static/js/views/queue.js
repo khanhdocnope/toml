@@ -154,8 +154,14 @@ export function mountQueueView(container, { onNavigate } = {}) {
             btnVerifyQueue.disabled = true;
             btnVerifyQueue.textContent = t('add.verifyingBrowser');
             try {
-              await api.verifyBrowser(active.chapter_url);
-              showToast({ type: 'ok', message: t('add.verifyBrowserDone') });
+              const res = await api.verifyBrowser(active.chapter_url);
+              showToast({
+                type: 'ok',
+                message: t('add.verifyBrowserDone', {
+                  count: res?.count ?? 0,
+                  domain: res?.domain || '',
+                }),
+              });
               await api.retryJob(active.id);
               await syncJobs();
             } catch (err) {

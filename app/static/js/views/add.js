@@ -198,9 +198,15 @@ export function mountAddView(container, { onNavigate } = {}) {
             btnVerifyUnknown.disabled = true;
             btnVerifyUnknown.textContent = t('add.verifyingBrowser');
             try {
-              await api.verifyBrowser(state.urlInput);
-              showToast({ type: 'ok', message: t('add.verifyBrowserDone') });
-              window.dispatchEvent(new CustomEvent('mangadl:resolve'));
+              const res = await api.verifyBrowser(state.urlInput);
+              showToast({
+                type: 'ok',
+                message: t('add.verifyBrowserDone', {
+                  count: res?.count ?? 0,
+                  domain: res?.domain || '',
+                }),
+              });
+              window.dispatchEvent(new CustomEvent('mangadl:resolve', { detail: { url: state.urlInput } }));
             } catch (err) {
               showToast({ type: 'err', message: err.message || t('common.error') });
               btnVerifyUnknown.disabled = false;

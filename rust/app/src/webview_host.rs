@@ -340,7 +340,6 @@ mod imp {
             let deadline = Instant::now() + Duration::from_secs(timeout_sec.clamp(15, 600));
             let mut last_entries: Vec<CookieEntry> = Vec::new();
             let mut verified_ua = DEFAULT_USER_AGENT.to_string();
-            let mut clean_streak = 0usize;
             let mut saw_clean_page = false;
             let mut manual_finish = false;
 
@@ -406,9 +405,6 @@ mod imp {
                             && html_len > 500;
                         if is_clean {
                             saw_clean_page = true;
-                            clean_streak += 1;
-                        } else {
-                            clean_streak = 0;
                         }
 
                         let has_cf = last_entries.iter().any(|c| c.name == "cf_clearance");
@@ -430,9 +426,6 @@ mod imp {
                                     last_entries = refreshed;
                                 }
                             }
-                            break;
-                        }
-                        if clean_streak >= 2 && !last_entries.is_empty() {
                             break;
                         }
                     }
