@@ -95,8 +95,14 @@ mod imp {
         out
     }
 
-    fn seed_webview_cookies(wv: &WebView, url: &str, domain: &str, cookies: &CookieStore) {
-        if let Ok(existing) = wv.cookies_for_url(url) {
+    fn seed_webview_cookies(
+        wv: &WebView,
+        url: &str,
+        domain: &str,
+        cookies: &CookieStore,
+        clear_cf: bool,
+    ) {
+        if clear_cf && let Ok(existing) = wv.cookies_for_url(url) {
             for c in existing {
                 if (c.name() == "cf_clearance" || c.name() == "__cf_bm")
                     && domain_matches_cookie(c.domain().unwrap_or(""), domain)
@@ -106,7 +112,7 @@ mod imp {
             }
         }
         for entry in cookies.load_cookies(domain) {
-            if entry.name == "cf_clearance" || entry.name == "__cf_bm" {
+            if clear_cf && (entry.name == "cf_clearance" || entry.name == "__cf_bm") {
                 continue;
             }
             let mut b = WryCookie::build((entry.name, entry.value))
@@ -420,7 +426,7 @@ mod imp {
             }
 
             let has_cf = last_entries.iter().any(|c| c.name == "cf_clearance");
-            let ok = has_cf || ((saw_clean_page || manual_finish) && !last_entries.is_empty());
+            let ok = has_cf || (manual_finish && (saw_clean_page || !last_entries.is_empty()));
             if !ok {
                 if manual_finish {
                     return Err(AppError::new(ErrorCode::CloudflareChallenge)
@@ -434,18 +440,23 @@ mod imp {
                     .with_http_status(408));
             }
 
-            let summary = cookies.save_cookies_entries(&domain, &last_entries).map_err(|e| {
-                AppError::new(ErrorCode::CloudflareChallenge)
-                    .with_detail(format!("Save cookies failed: {e}"))
-            })?;
+            let (saved_domain, saved_count) = if !last_entries.is_empty() {
+                let summary = cookies.save_cookies_entries(&domain, &last_entries).map_err(|e| {
+                    AppError::new(ErrorCode::CloudflareChallenge)
+                        .with_detail(format!("Save cookies failed: {e}"))
+                })?;
+                (summary.domain, summary.count)
+            } else {
+                (domain.clone(), 0)
+            };
             if !verified_ua.is_empty() {
                 let _ = cookies.save_domain_user_agent(&domain, &verified_ua);
             }
 
             Ok(VerifyOutcome {
                 ok: true,
-                domain: summary.domain,
-                count: summary.count,
+                domain: saved_domain,
+                count: saved_count,
                 user_agent: verified_ua,
             })
         }
@@ -811,7 +822,7 @@ mod imp {
                             .build_as_child(&window)
                         {
                             Ok(wv) => {
-                                seed_webview_cookies(&wv, &url, &domain, &cookies);
+                                seed_webview_cookies(&wv, &url, &domain, &cookies, true);
                                 let _ = wv.load_url(&url);
                                 verify_slot = Some((session_id, wv));
                                 let _ = ready_tx.send(Ok(()));
@@ -893,7 +904,7 @@ mod imp {
                             .build_as_child(&window)
                         {
                             Ok(wv) => {
-                                seed_webview_cookies(&wv, &url, &domain, &cookies);
+                                seed_webview_cookies(&wv, &url, &domain, &cookies, false);
                                 let _ = wv.load_url(&url);
                                 hidden_slots.insert(task_id, wv);
                                 let _ = ready_tx.send(Ok(()));
