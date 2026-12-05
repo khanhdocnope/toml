@@ -13,6 +13,7 @@ use mangadl_core::rate_limit::AdaptiveHostLimiter;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use generic::GenericExtractor;
 pub use mangadex::MangaDexExtractor;
@@ -54,6 +55,7 @@ pub struct ExtractorContext {
     pub site_delay_min_ms: u64,
     pub site_delay_max_ms: u64,
     pub rolling_gallery: bool,
+    pub cancel_flag: Option<Arc<AtomicBool>>,
 }
 
 impl ExtractorContext {
@@ -67,7 +69,19 @@ impl ExtractorContext {
             site_delay_min_ms: 0,
             site_delay_max_ms: 0,
             rolling_gallery: false,
+            cancel_flag: None,
         }
+    }
+
+    pub fn with_cancel_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.cancel_flag = Some(flag);
+        self
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel_flag
+            .as_ref()
+            .is_some_and(|f| f.load(Ordering::Relaxed))
     }
 
     pub fn with_browser(mut self, browser: Arc<dyn BrowserBackend>) -> Self {

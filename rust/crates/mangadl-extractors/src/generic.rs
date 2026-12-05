@@ -28,7 +28,7 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 use url::Url;
 
-static CHAPTER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static CHAPTER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:^|[^a-z0-9])(?:ch(?:ap(?:ter)?)?|chuong|chương|tập|tap|ep(?:isode)?|c\.)[\s\-_.:/]*(\d+(?:[.\-]\d+)?)")
         .expect("chapter regex")
 });
@@ -849,9 +849,9 @@ impl GenericExtractor {
                     return GalleryFetchResult::default();
                 }
                 let mut initial_pages = Vec::new();
-                if let Some(u1) = pick_gallery_page_image(1, &samples_0_1[0], &samples_0_1) {
+                if let Some(u1) = pick_gallery_page_image(1, &samples_0_1[0], &samples_0_1[1..]) {
                     initial_pages.push(u1);
-                    if let Some(u2) = pick_gallery_page_image(2, &samples_0_1[1], &samples_0_1) {
+                    if let Some(u2) = pick_gallery_page_image(2, &samples_0_1[1], &samples_0_1[..1]) {
                         initial_pages.push(u2);
                     }
                 }
@@ -931,10 +931,22 @@ impl GenericExtractor {
             .with_detail(format!("Không thể tải trang đọc {page_url}"));
 
         for retry in 0..3 {
+            if ctx.is_cancelled() {
+                return Err(AppError::new(ErrorCode::Cancelled)
+                    .with_detail("Đã ngắt sớm chế độ cuốn chiếu."));
+            }
             if let Some(d) = site_jitter_sleep_dur(ctx) {
                 tokio::time::sleep(d).await;
             }
+            if ctx.is_cancelled() {
+                return Err(AppError::new(ErrorCode::Cancelled)
+                    .with_detail("Đã ngắt sớm chế độ cuốn chiếu."));
+            }
             let _permit = ctx.host_limiter.acquire(&site_host, site_limit).await;
+            if ctx.is_cancelled() {
+                return Err(AppError::new(ErrorCode::Cancelled)
+                    .with_detail("Đã ngắt sớm chế độ cuốn chiếu."));
+            }
             let resp = match client.get(page_url).headers(headers.clone()).send().await {
                 Ok(r) => r,
                 Err(e) => {
@@ -964,9 +976,11 @@ impl GenericExtractor {
                 return Err(firewall_block_error(&text, status, page_url));
             }
             if status == 403 || status == 503 || is_cloudflare_challenge(&text, status) {
-                if let Some(browser) = &ctx.browser {
+                if let Some(browser) = &ctx.browser
+                    && !ctx.is_cancelled()
+                {
                     let (b_html, b_url) = browser.fetch_series_html(page_url).await?;
-                    if is_crowdsec_or_ip_ban(&b_html) || is_cloudflare_challenge(&b_html, 200) {
+                    if detect_block_or_gate(&b_html, 200).is_some() {
                         return Err(firewall_block_error(&b_html, 403, page_url));
                     }
                     ctx.host_limiter.report_success(&site_host);
@@ -989,10 +1003,12 @@ impl GenericExtractor {
                 return Ok((picked, cands));
             }
             if let Some(browser) = &ctx.browser
-                && let Ok((b_html, b_url)) = browser.fetch_series_html(page_url).await
-                && !is_crowdsec_or_ip_ban(&b_html)
-                && !is_cloudflare_challenge(&b_html, 200)
+                && !ctx.is_cancelled()
             {
+                let (b_html, b_url) = browser.fetch_series_html(page_url).await?;
+                if detect_block_or_gate(&b_html, 200).is_some() {
+                    return Err(firewall_block_error(&b_html, 403, page_url));
+                }
                 let bcands = extract_paged_gallery_candidates(&b_html, &b_url);
                 if let Some(picked) = pick_gallery_page_image(page_idx, &bcands, baseline_samples) {
                     return Ok((picked, bcands));

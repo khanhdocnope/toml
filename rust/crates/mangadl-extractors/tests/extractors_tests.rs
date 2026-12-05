@@ -874,6 +874,13 @@ async fn convention_archive_url_does_not_trigger_paged_gallery_or_404_storm() {
         .unwrap();
     assert_eq!(meta.kind, "listing");
 
+    // Ngay cả khi truyền kind_hint="chapter", trang taxonomy /convention/ vẫn phải là listing và không probe /1..N.
+    let forced = ext
+        .fetch_metadata_with_hint(&format!("http://{addr}/convention/c106/"), &ctx, Some("chapter"))
+        .await
+        .unwrap();
+    assert_eq!(forced.kind, "listing");
+
     let ch_err = ext
         .fetch_chapter_pages(&format!("http://{addr}/convention/c106/"), &ctx)
         .await
@@ -968,4 +975,83 @@ async fn suspicious_single_image_escalates_to_browser_backend() {
     assert_eq!(meta.kind, "chapter");
     assert_eq!(meta.reading_mode, "paged");
     assert_eq!(meta.image_count, Some(4));
+}
+
+#[test]
+fn pick_gallery_page_image_returns_none_when_all_candidates_duplicate_baseline() {
+    use mangadl_extractors::candidates::pick_gallery_page_image;
+    use mangadl_extractors::classifier::{PageKind, classify_html};
+    use mangadl_extractors::{BlockOrGate, detect_block_or_gate};
+
+    let baseline = vec![
+        vec!["https://cdn.test/banner.jpg".to_string(), "https://cdn.test/cover.jpg".to_string()],
+        vec!["https://cdn.test/banner.jpg".to_string(), "https://cdn.test/cover.jpg".to_string()],
+    ];
+    let page3_all_dup = vec![
+        "https://cdn.test/banner.jpg".to_string(),
+        "https://cdn.test/cover.jpg".to_string(),
+    ];
+    assert_eq!(
+        pick_gallery_page_image(3, &page3_all_dup, &baseline),
+        None,
+        "must return None when all candidates match baseline_samples"
+    );
+
+    let listing_cls = classify_html(
+        r#"<html><body><a href="/tag/action/">Action</a></body></html>"#,
+        "https://site.test/tag/action/",
+        Some("chapter"),
+    );
+    assert!(matches!(listing_cls.kind, PageKind::Listing));
+
+    let age_html = "<html><body><h1>Adult Content</h1><p>Are you 18 years or older?</p><button>Yes, I'm 18</button></body></html>";
+    assert_eq!(detect_block_or_gate(age_html, 200), Some(BlockOrGate::AgeGate));
+}
+
+#[tokio::test]
+async fn fetch_gallery_page_image_falls_back_to_browser_when_http_has_only_duplicates() {
+    use async_trait::async_trait;
+    use mangadl_core::errors::AppError;
+    use mangadl_extractors::{BrowserBackend, BrowserChapterResult, fetch_gallery_page_image};
+
+    struct JsPageBrowser;
+
+    #[async_trait]
+    impl BrowserBackend for JsPageBrowser {
+        async fn fetch_series_html(&self, url: &str) -> Result<(String, String), AppError> {
+            Ok((
+                r#"<html><body><div class="reader-area"><img src="https://cdn.test/real_page_3.webp" width="800" height="1200"></div></body></html>"#.into(),
+                url.to_string(),
+            ))
+        }
+
+        async fn extract_chapter(&self, url: &str) -> Result<BrowserChapterResult, AppError> {
+            Ok(BrowserChapterResult {
+                final_url: url.to_string(),
+                ..Default::default()
+            })
+        }
+    }
+
+    let app = Router::new().route(
+        "/g/js/p/3/",
+        get(|| async {
+            AxumHtml(r#"<html><body><img src="https://cdn.test/banner.jpg" width="600" height="900"></body></html>"#)
+        }),
+    );
+    let ls = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = ls.local_addr().unwrap();
+    tokio::spawn(async move { let _ = axum::serve(ls, app).await; });
+
+    let tmp = std::env::temp_dir().join("mangadl_extractors_test_cookies_js_dup");
+    let ctx = ExtractorContext::new(CookieStore::new(&tmp), true).with_browser(Arc::new(JsPageBrowser));
+    let baseline = vec![
+        vec!["https://cdn.test/banner.jpg".to_string(), "https://cdn.test/1.jpg".to_string()],
+        vec!["https://cdn.test/banner.jpg".to_string(), "https://cdn.test/2.jpg".to_string()],
+    ];
+    let url = format!("http://{addr}/g/js/p/3/");
+    let (picked, _) = fetch_gallery_page_image(&url, 3, &url, &baseline, &ctx)
+        .await
+        .unwrap();
+    assert_eq!(picked, "https://cdn.test/real_page_3.webp");
 }

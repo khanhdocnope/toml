@@ -11,15 +11,16 @@ use mangadl_cookies::CookieStore;
 use mangadl_core::DEFAULT_USER_AGENT;
 use mangadl_core::errors::{AppError, ErrorCode};
 use mangadl_extractors::candidates::{
-    derive_gallery_image_urls, detect_paged_gallery, detect_reading_mode,
-    extract_gallery_thumbnail_extensions, extract_image_candidates,
-    extract_paged_gallery_candidates, filter_repeated_warning_images, is_banner_aspect_ratio,
-    is_negative_url,
+    derive_gallery_image_urls, detect_reading_mode, extract_gallery_thumbnail_extensions,
+    extract_image_candidates, extract_paged_gallery_candidates, filter_repeated_warning_images,
+    is_banner_aspect_ratio, is_negative_url,
 };
+use mangadl_extractors::classifier::{PageKind, classify_html};
 use mangadl_extractors::http::{build_http_client, header_map_from_pairs};
 use mangadl_extractors::{
-    BrowserBackend, BrowserChapterResult, build_cookie_header_for_url, clean_site_name,
-    firewall_block_error, get_domain_user_agent, is_cloudflare_challenge, is_crowdsec_or_ip_ban,
+    BlockOrGate, BrowserBackend, BrowserChapterResult, build_cookie_header_for_url,
+    clean_site_name, detect_block_or_gate, firewall_block_error, get_domain_user_agent,
+    is_cloudflare_challenge,
 };
 use regex::Regex;
 use reqwest::header::{COOKIE, HeaderValue};
@@ -586,7 +587,7 @@ impl CdpBrowserBackend {
 #[async_trait]
 impl BrowserBackend for CdpBrowserBackend {
     async fn fetch_series_html(&self, url: &str) -> Result<(String, String), AppError> {
-        let domain = clean_site_name(url);
+        let _domain = clean_site_name(url);
         let guard = self.pool.acquire_domain_page(url).await?;
 
         tokio::time::timeout(Duration::from_secs(35), guard.page.goto(url))
@@ -605,19 +606,23 @@ impl BrowserBackend for CdpBrowserBackend {
 
         tokio::time::sleep(Duration::from_millis(1000)).await;
         let mut html = guard.page.content().await.unwrap_or_default();
-        if is_crowdsec_or_ip_ban(&html) {
-            return Err(firewall_block_error(&html, 403, url));
-        }
-        if is_cloudflare_challenge(&html, 200) {
-            tokio::time::sleep(Duration::from_millis(2500)).await;
-            html = guard.page.content().await.unwrap_or_default();
-            if is_cloudflare_challenge(&html, 200) {
-                return Err(cloudflare_error(&domain));
-            } else if !guard.is_headless() {
+        match detect_block_or_gate(&html, 200) {
+            Some(BlockOrGate::CrowdSecBan) | Some(BlockOrGate::AgeGate) => {
+                return Err(firewall_block_error(&html, 403, url));
+            }
+            Some(BlockOrGate::CloudflareChallenge) => {
+                tokio::time::sleep(Duration::from_millis(2500)).await;
+                html = guard.page.content().await.unwrap_or_default();
+                if detect_block_or_gate(&html, 200).is_some() {
+                    return Err(firewall_block_error(&html, 403, url));
+                } else if !guard.is_headless() {
+                    self.pool.persist_page_cookies(&guard.page, url).await;
+                }
+            }
+            None if !guard.is_headless() => {
                 self.pool.persist_page_cookies(&guard.page, url).await;
             }
-        } else if !guard.is_headless() {
-            self.pool.persist_page_cookies(&guard.page, url).await;
+            None => {}
         }
 
         wait_for_spa_hydration(&guard.page).await;
@@ -746,27 +751,31 @@ impl BrowserBackend for CdpBrowserBackend {
 
         tokio::time::sleep(Duration::from_millis(1200)).await;
         let mut initial_html = guard.page.content().await.unwrap_or_default();
-        if is_crowdsec_or_ip_ban(&initial_html) {
-            if let Some((t1, t2)) = net_task {
-                t1.abort();
-                t2.abort();
-            }
-            return Err(firewall_block_error(&initial_html, 403, url));
-        }
-        if is_cloudflare_challenge(&initial_html, 200) {
-            tokio::time::sleep(Duration::from_millis(2500)).await;
-            initial_html = guard.page.content().await.unwrap_or_default();
-            if is_cloudflare_challenge(&initial_html, 200) {
+        match detect_block_or_gate(&initial_html, 200) {
+            Some(BlockOrGate::CrowdSecBan) | Some(BlockOrGate::AgeGate) => {
                 if let Some((t1, t2)) = net_task {
                     t1.abort();
                     t2.abort();
                 }
-                return Err(cloudflare_error(&domain));
-            } else if !guard.is_headless() {
+                return Err(firewall_block_error(&initial_html, 403, url));
+            }
+            Some(BlockOrGate::CloudflareChallenge) => {
+                tokio::time::sleep(Duration::from_millis(2500)).await;
+                initial_html = guard.page.content().await.unwrap_or_default();
+                if detect_block_or_gate(&initial_html, 200).is_some() {
+                    if let Some((t1, t2)) = net_task {
+                        t1.abort();
+                        t2.abort();
+                    }
+                    return Err(firewall_block_error(&initial_html, 403, url));
+                } else if !guard.is_headless() {
+                    self.pool.persist_page_cookies(&guard.page, url).await;
+                }
+            }
+            None if !guard.is_headless() => {
                 self.pool.persist_page_cookies(&guard.page, url).await;
             }
-        } else if !guard.is_headless() {
-            self.pool.persist_page_cookies(&guard.page, url).await;
+            None => {}
         }
 
         let mut final_url = guard
@@ -776,22 +785,31 @@ impl BrowserBackend for CdpBrowserBackend {
             .ok()
             .flatten()
             .unwrap_or_else(|| url.to_string());
-        let parsed_gallery = {
-            let initial_doc = Html::parse_document(&initial_html);
-            detect_paged_gallery(&initial_doc, &final_url).map(|gi| {
-                let exts = if gi.is_overview {
-                    Some(extract_gallery_thumbnail_extensions(&initial_doc, &gi.gallery_url))
-                } else {
-                    None
-                };
-                let title = extract_page_title(&initial_doc);
-                (gi, exts, title)
-            })
-        };
+        let parsed_cls = classify_html(&initial_html, &final_url, None);
+        let initial_title = extract_page_title(&Html::parse_document(&initial_html));
 
-        if let Some((gallery_info, initial_ext_map, initial_title)) = parsed_gallery
+        if matches!(parsed_cls.kind, PageKind::Listing) {
+            if let Some((t1, t2)) = net_task {
+                t1.abort();
+                t2.abort();
+            }
+            return Err(AppError::new(ErrorCode::NoImages)
+                .with_message("Đây là trang danh mục/tag, không phải trang chapter để tải.")
+                .with_hint("Hãy mở một truyện cụ thể trên trang rồi dán link đó vào đây.")
+                .with_http_status(422));
+        }
+
+        if let PageKind::ReaderPaged { gallery: gallery_info } = parsed_cls.kind
             && !gallery_info.page_urls.is_empty()
         {
+            let initial_ext_map = if gallery_info.is_overview {
+                Some(extract_gallery_thumbnail_extensions(
+                    &Html::parse_document(&initial_html),
+                    &gallery_info.gallery_url,
+                ))
+            } else {
+                None
+            };
             let (gallery_pages, sub_blocked, is_derived) = fetch_gallery_pages_via_session(
                 self.pool.cookies(),
                 &gallery_info.page_urls,

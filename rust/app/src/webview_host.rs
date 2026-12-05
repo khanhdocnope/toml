@@ -20,12 +20,12 @@ mod imp {
     use mangadl_core::DEFAULT_USER_AGENT;
     use mangadl_core::errors::{AppError, ErrorCode};
     use mangadl_extractors::candidates::{
-        derive_gallery_image_urls, detect_paged_gallery, extract_gallery_thumbnail_extensions,
-        extract_image_candidates,
+        derive_gallery_image_urls, extract_gallery_thumbnail_extensions,
     };
+    use mangadl_extractors::classifier::{PageKind, classify_html};
     use mangadl_extractors::{
-        BrowserBackend, BrowserChapterResult, clean_site_name, firewall_block_error,
-        is_cloudflare_challenge, is_crowdsec_or_ip_ban,
+        BlockOrGate, BrowserBackend, BrowserChapterResult, clean_site_name, detect_block_or_gate,
+        firewall_block_error,
     };
     use scraper::Html;
     use std::collections::HashMap;
@@ -593,14 +593,23 @@ mod imp {
                 title = t.to_string();
             }
 
-            if is_crowdsec_or_ip_ban(&html) {
-                return Err(firewall_block_error(&html, 403, &final_url));
-            }
-            if is_cloudflare_challenge(&html, 200) || has_cloudflare_marker(&html, &title, &final_url) {
-                return Err(AppError::new(ErrorCode::CloudflareChallenge)
-                    .with_message(format!("Trang {domain} yêu cầu xác minh Cloudflare."))
-                    .with_hint("Bấm 'Mở trình duyệt xác minh Cloudflare' để xác minh ngay trong app.")
-                    .with_http_status(403));
+            match detect_block_or_gate(&html, 200) {
+                Some(BlockOrGate::CrowdSecBan) | Some(BlockOrGate::AgeGate) => {
+                    return Err(firewall_block_error(&html, 403, &final_url));
+                }
+                Some(BlockOrGate::CloudflareChallenge) => {
+                    return Err(AppError::new(ErrorCode::CloudflareChallenge)
+                        .with_message(format!("Trang {domain} yêu cầu xác minh Cloudflare."))
+                        .with_hint("Bấm 'Mở trình duyệt xác minh Cloudflare' để xác minh ngay trong app.")
+                        .with_http_status(403));
+                }
+                None if has_cloudflare_marker(&html, &title, &final_url) => {
+                    return Err(AppError::new(ErrorCode::CloudflareChallenge)
+                        .with_message(format!("Trang {domain} yêu cầu xác minh Cloudflare."))
+                        .with_hint("Bấm 'Mở trình duyệt xác minh Cloudflare' để xác minh ngay trong app.")
+                        .with_http_status(403));
+                }
+                None => {}
             }
 
             inspect_fn(html, final_url, title)
@@ -629,52 +638,65 @@ mod imp {
         async fn extract_chapter(&self, url: &str) -> Result<BrowserChapterResult, AppError> {
             self.bridge
                 .run_hidden_eval(url, &self.cookies, 4, |html, final_url, title| {
-                    let (gallery_opt, ext_map) = {
-                        let doc = Html::parse_document(&html);
-                        let g = detect_paged_gallery(&doc, &final_url);
-                        let exts = g.as_ref().map(|gi| {
-                            extract_gallery_thumbnail_extensions(&doc, &gi.gallery_url)
-                        });
-                        (g, exts)
-                    };
-                    if let Some(gi) = gallery_opt {
-                        // Use extract_image_candidates on page if single page, or return gallery info
-                        let cand = extract_image_candidates(&html, &final_url);
-                        let derived = if gi.total_pages >= 3 && cand.pages.len() >= 2 {
-                            derive_gallery_image_urls(
-                                &[cand.pages[0].clone()],
-                                &[cand.pages[1].clone()],
-                                gi.total_pages,
-                                ext_map.as_ref(),
-                            )
-                        } else {
-                            None
-                        };
-                        if let Some(pages) = derived {
-                            return Ok(BrowserChapterResult {
-                                pages,
-                                confidence: 0.9,
-                                reading_mode: "paged".to_string(),
+                    let cls = classify_html(&html, &final_url, None);
+                    match cls.kind {
+                        PageKind::Listing => Err(AppError::new(ErrorCode::NoImages)
+                            .with_message("Đây là trang danh mục/tag, không phải trang chapter để tải.")
+                            .with_hint("Hãy mở một truyện cụ thể trên trang rồi dán link đó vào đây.")
+                            .with_http_status(422)),
+                        PageKind::ReaderPaged { gallery } => {
+                            let cand = cls.candidates;
+                            let doc = Html::parse_document(&html);
+                            let exts = extract_gallery_thumbnail_extensions(&doc, &gallery.gallery_url);
+                            let derived = if gallery.total_pages >= 3 && cand.pages.len() >= 2 {
+                                derive_gallery_image_urls(
+                                    &[cand.pages[0].clone()],
+                                    &[cand.pages[1].clone()],
+                                    gallery.total_pages,
+                                    Some(&exts),
+                                )
+                            } else {
+                                None
+                            };
+                            if let Some(pages) = derived {
+                                return Ok(BrowserChapterResult {
+                                    pages,
+                                    confidence: 0.9,
+                                    reading_mode: "paged".to_string(),
+                                    title,
+                                    final_url,
+                                    mode: "webview2".to_string(),
+                                    derived_gallery: true,
+                                    largest_image_url: String::new(),
+                                });
+                            }
+                            let largest = cand.pages.first().cloned().unwrap_or_default();
+                            Ok(BrowserChapterResult {
+                                pages: cand.pages,
+                                confidence: cand.confidence,
+                                reading_mode: cand.reading_mode,
                                 title,
                                 final_url,
                                 mode: "webview2".to_string(),
-                                derived_gallery: true,
-                                largest_image_url: String::new(),
-                            });
+                                derived_gallery: false,
+                                largest_image_url: largest,
+                            })
+                        }
+                        _ => {
+                            let cand = cls.candidates;
+                            let largest = cand.pages.first().cloned().unwrap_or_default();
+                            Ok(BrowserChapterResult {
+                                pages: cand.pages,
+                                confidence: cand.confidence,
+                                reading_mode: cand.reading_mode,
+                                title,
+                                final_url,
+                                mode: "webview2".to_string(),
+                                derived_gallery: false,
+                                largest_image_url: largest,
+                            })
                         }
                     }
-                    let cand = extract_image_candidates(&html, &final_url);
-                    let largest = cand.pages.first().cloned().unwrap_or_default();
-                    Ok(BrowserChapterResult {
-                        pages: cand.pages,
-                        confidence: cand.confidence,
-                        reading_mode: cand.reading_mode,
-                        title,
-                        final_url,
-                        mode: "webview2".to_string(),
-                        derived_gallery: false,
-                        largest_image_url: largest,
-                    })
                 })
                 .await
         }

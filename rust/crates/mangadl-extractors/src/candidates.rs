@@ -1062,23 +1062,22 @@ pub fn pick_gallery_page_image(
     if candidates.is_empty() {
         return None;
     }
-    let mut page_freq: HashMap<&str, usize> = HashMap::new();
+    let mut baseline_freq: HashMap<&str, usize> = HashMap::new();
     for sample in baseline_samples {
         let uniq: HashSet<&str> = sample.iter().map(String::as_str).collect();
         for u in uniq {
-            *page_freq.entry(u).or_insert(0) += 1;
+            *baseline_freq.entry(u).or_insert(0) += 1;
         }
-    }
-    let uniq_cur: HashSet<&str> = candidates.iter().map(String::as_str).collect();
-    for u in uniq_cur {
-        *page_freq.entry(u).or_insert(0) += 1;
     }
 
     let multi_page = !baseline_samples.is_empty();
     let unique_to_page: Vec<&String> = candidates
         .iter()
-        .filter(|u| !(multi_page && page_freq.get(u.as_str()).copied().unwrap_or(0) >= 2))
+        .filter(|u| !(multi_page && baseline_freq.get(u.as_str()).copied().unwrap_or(0) >= 1))
         .collect();
+    if multi_page && unique_to_page.is_empty() {
+        return None;
+    }
     let pool: Vec<&String> = if !unique_to_page.is_empty() {
         unique_to_page
     } else {
@@ -1097,18 +1096,27 @@ pub fn pick_gallery_page_image(
             }
         }
     }
-    // Khi không có số trang ở tên file, ưu tiên ảnh cùng cluster (host + thư mục + prefix) với mẫu đã thấy ở trang trước.
+    // Khi không có số trang ở tên file, ưu tiên ảnh cùng cluster (host + thư mục + prefix) hoặc cùng thư mục CDN với mẫu trang trước.
     if !baseline_samples.is_empty() {
         let mut baseline_clusters: HashSet<ClusterKey> = HashSet::new();
+        let mut baseline_dirs: HashSet<(String, String)> = HashSet::new();
         for sample in baseline_samples {
             if let Some(first) = sample.first() {
-                baseline_clusters.insert(cluster_key(first));
+                let ck = cluster_key(first);
+                baseline_dirs.insert((ck.0.clone(), ck.1.clone()));
+                baseline_clusters.insert(ck);
             }
         }
         if let Some(matched) = pool
             .iter()
             .find(|u| baseline_clusters.contains(&cluster_key(u)))
         {
+            return Some((*matched).clone());
+        }
+        if let Some(matched) = pool.iter().find(|u| {
+            let ck = cluster_key(u);
+            baseline_dirs.contains(&(ck.0, ck.1))
+        }) {
             return Some((*matched).clone());
         }
     }

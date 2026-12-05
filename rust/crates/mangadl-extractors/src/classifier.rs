@@ -94,6 +94,25 @@ pub fn classify_page(
 ) -> PageClassification {
     let hint = kind_hint.unwrap_or("").trim().to_ascii_lowercase();
     let declared_total_pages = extract_declared_total_pages(doc);
+    let has_series_list =
+        chapters.len() >= 3 || (!chapters.is_empty() && in_chapter_container);
+
+    // Chặn sớm trang taxonomy/listing dù có kind_hint="chapter" hay có link đánh số paginator.
+    if !url_looks_like_chapter && !has_series_list && has_listing_url_signal(final_url) {
+        return PageClassification {
+            kind: PageKind::Listing,
+            candidates: CandidatesResult {
+                pages: Vec::new(),
+                confidence: 0.0,
+                reading_mode: "unknown".to_string(),
+                candidate_count: 0,
+            },
+            chapters: Vec::new(),
+            in_chapter_container,
+            start_reading_url: None,
+            declared_total_pages,
+        };
+    }
 
     if hint != "series"
         && let Some(gallery) = detect_paged_gallery(doc, final_url)
@@ -120,10 +139,14 @@ pub fn classify_page(
         None
     };
 
-    let has_series_list =
-        chapters.len() >= 3 || (!chapters.is_empty() && in_chapter_container);
+    let nav_listing = !url_looks_like_chapter
+        && !has_series_list
+        && extract_nav_card_count(html, final_url) >= 3
+        && candidates.pages.len() < 3;
 
-    let kind = if hint == "series" {
+    let kind = if nav_listing {
+        PageKind::Listing
+    } else if hint == "series" {
         if chapters.is_empty() {
             PageKind::Unknown
         } else {
@@ -135,12 +158,6 @@ pub fn classify_page(
         } else {
             PageKind::Unknown
         }
-    } else if !url_looks_like_chapter
-        && !has_series_list
-        && (has_listing_url_signal(final_url)
-            || (extract_nav_card_count(html, final_url) >= 3 && candidates.pages.len() < 3))
-    {
-        PageKind::Listing
     } else if !url_looks_like_chapter
         && has_series_list
         && (candidates.pages.len() < 5 || candidates.confidence < 0.5)
@@ -171,4 +188,24 @@ pub fn classify_page(
         start_reading_url,
         declared_total_pages,
     }
+}
+
+/// Phân loại trực tiếp từ chuỗi HTML thô/DOM (dùng chung cho BrowserBackend: WebView2 / CDP).
+pub fn classify_html(html: &str, final_url: &str, kind_hint: Option<&str>) -> PageClassification {
+    let doc = Html::parse_document(html);
+    let (chapters, in_chapter_container) =
+        crate::GenericExtractor::new().extract_chapters_with_scope(&doc, final_url);
+    let path = Url::parse(final_url)
+        .map(|u| u.path().to_string())
+        .unwrap_or_default();
+    let url_looks_like_chapter = crate::generic::CHAPTER_REGEX.is_match(&path);
+    classify_page(
+        &doc,
+        html,
+        final_url,
+        chapters,
+        in_chapter_container,
+        url_looks_like_chapter,
+        kind_hint,
+    )
 }
