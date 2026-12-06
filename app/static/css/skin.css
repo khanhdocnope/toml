@@ -41,7 +41,7 @@
   --border-strong: rgba(240, 240, 255, 0.26);
   --text: #f2f2f6;
   --muted: #a9abbc;
-  --text-dim: #7f8196;
+  --text-dim: #8b8da3;
 
   --accent: #ff4fa8;
   --accent-hover: #ff76bc;
@@ -76,9 +76,16 @@
 
   --topbar-h: 60px;
   --sidebar-w: 212px;
-  --transition: 140ms cubic-bezier(0.3, 0.7, 0.4, 1);
-  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --ease-stamp: cubic-bezier(0.3, 1.6, 0.5, 1);
+  --dur-fast: 120ms;
+  --dur: 200ms;
+  --dur-slow: 300ms;
+  --curve: ease;
+  --curve-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --stagger: 40ms;
+  --shift: 8px;
+  --transition: var(--dur-fast) var(--curve-out);
+  --ease-out: var(--curve-out);
+  --ease-stamp: var(--curve-out);
 }
 
 [data-theme="light"] {
@@ -90,7 +97,7 @@
   --border-strong: rgba(21, 21, 30, 0.4);
   --text: #15151e;
   --muted: #464859;
-  --text-dim: #6a6c7e;
+  --text-dim: #5e6072;
 
   --accent: #ff3d9a;
   --accent-hover: #ff5faf;
@@ -333,7 +340,6 @@ a { color: var(--accent-text); text-underline-offset: 3px; }
 
 /* ---- Main: chuyển cảnh khi đổi view + tiêu đề ---- */
 .main-content { padding: 28px 40px 48px; }
-#viewRoot > * { animation: view-in 380ms var(--ease-out) both; }
 .view-header { margin-bottom: 22px; align-items: flex-end; }
 .view-title {
   font-family: var(--font-display);
@@ -525,14 +531,14 @@ a { color: var(--accent-text); text-underline-offset: 3px; }
 .toggle-row input[type="checkbox"], .format-check input, .col-check input { accent-color: var(--accent); }
 .slider-row input[type="range"] { accent-color: var(--accent); }
 
-/* ---- Modal + toast (con dấu đóng xuống) ---- */
-.modal-backdrop { background: rgba(8, 9, 12, 0.62); animation: fade-in 160ms ease both; }
+/* ---- Modal + toast ---- */
+.modal-backdrop { background: rgba(8, 9, 12, 0.62); animation: fade-in var(--dur-fast) var(--curve) both; }
 .modal-dialog {
   background: var(--surface);
   border: 2px solid var(--ink-line);
   border-radius: 5px;
   box-shadow: 8px 8px 0 var(--ink2);
-  animation: pop-in 280ms var(--ease-stamp) both;
+  animation: pop-in var(--dur) var(--curve-out) both;
 }
 [data-theme="dark"] .modal-dialog { border-color: var(--border-strong); }
 .modal-title { font-family: var(--font-display); font-weight: 800; font-size: 22px; letter-spacing: -0.035em; }
@@ -545,8 +551,7 @@ a { color: var(--accent-text); text-underline-offset: 3px; }
   border-radius: 4px;
   box-shadow: 5px 5px 0 var(--ink2);
   font-weight: 500;
-  transform-origin: 20% 60%;
-  animation: stamp 340ms var(--ease-stamp) both;
+  animation: toast-in var(--dur) var(--curve-out) both;
 }
 [data-theme="dark"] .toast { border-color: var(--border-strong); border-left-color: var(--accent); }
 .toast-ok { border-left-color: var(--ok); }
@@ -574,14 +579,6 @@ a { color: var(--accent-text); text-underline-offset: 3px; }
 }
 .lib-grid { gap: 28px 22px; }
 .lib-card { transition: transform 200ms var(--ease-out); }
-.lib-card:nth-child(1) { animation-delay: 0ms; }
-.lib-card { animation: card-in 420ms var(--ease-out) both; }
-.lib-card:nth-child(2) { animation-delay: 40ms; }
-.lib-card:nth-child(3) { animation-delay: 80ms; }
-.lib-card:nth-child(4) { animation-delay: 120ms; }
-.lib-card:nth-child(5) { animation-delay: 160ms; }
-.lib-card:nth-child(6) { animation-delay: 200ms; }
-.lib-card:nth-child(n + 7) { animation-delay: 240ms; }
 .lib-card-cover-wrap {
   border-radius: 3px;
   border: 2px solid var(--ink-line);
@@ -624,26 +621,63 @@ a { color: var(--accent-text); text-underline-offset: 3px; }
 .thumb-idx { font-family: var(--font-mono); }
 .log-box, .code-block { border: 1.5px solid var(--border-strong); border-radius: 4px; font-family: var(--font-mono); }
 
-/* ---- Keyframes ---- */
+/* ---- Keyframes (1-axis, no overshoot, <= 300ms) ---- */
 @keyframes view-in {
-  from { opacity: 0; transform: translateY(14px); }
+  from { opacity: 0; transform: translateY(var(--shift)); }
   to { opacity: 1; transform: none; }
 }
 @keyframes card-in {
-  from { opacity: 0; transform: translateY(18px) rotate(-0.8deg); }
+  from { opacity: 0; transform: translateY(var(--shift)); }
   to { opacity: 1; transform: none; }
 }
 @keyframes ink-run { to { background-position: 14.14px 0; } }
 @keyframes blink { 50% { opacity: 0.35; } }
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes pop-in {
-  from { opacity: 0; transform: translateY(18px) scale(0.96) rotate(-0.6deg); }
+  from { opacity: 0; transform: translateY(var(--shift)) scale(0.96); }
   to { opacity: 1; transform: none; }
 }
-@keyframes stamp {
-  0% { opacity: 0; transform: scale(1.35) rotate(-3deg); }
-  60% { opacity: 1; }
-  100% { opacity: 1; transform: none; }
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(var(--shift)) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---- Snappy motion & cross-document view transitions ---- */
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition { navigation: auto; }
+  ::view-transition-old(root) { animation: fade-in var(--dur-fast) var(--curve) reverse both; }
+  ::view-transition-new(root) { animation: fade-in var(--dur) var(--curve) both; }
+
+  .view-container,
+  #viewRoot > * {
+    animation: view-in var(--dur) var(--curve-out) both;
+  }
+
+  .lib-card {
+    animation: card-in var(--dur) var(--curve-out) both;
+  }
+  .lib-card:nth-child(2) { animation-delay: calc(var(--stagger) * 1); } /* allowed: stagger cap <= 5 */
+  .lib-card:nth-child(3) { animation-delay: calc(var(--stagger) * 2); } /* allowed: stagger cap <= 5 */
+  .lib-card:nth-child(4) { animation-delay: calc(var(--stagger) * 3); } /* allowed: stagger cap <= 5 */
+  .lib-card:nth-child(5) { animation-delay: calc(var(--stagger) * 4); } /* allowed: stagger cap <= 5 */
+
+  .lib-card-cover-wrap { overflow: hidden; }
+  .lib-card-cover-wrap img {
+    transition: transform var(--dur) var(--curve-out);
+  }
+
+  .btn:active:not(:disabled),
+  .lib-card:active .lib-card-cover-wrap,
+  .lib-continue-card:active {
+    transform: scale(0.97);
+    transition-duration: var(--dur-fast);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .lib-card:hover .lib-card-cover-wrap img {
+      transform: scale(1.03);
+    }
+  }
 }
 
 /* ---- Mobile ---- */
@@ -668,4 +702,48 @@ a { color: var(--accent-text); text-underline-offset: 3px; }
     transition-duration: 1ms !important;
   }
   .progress-fill-ok { animation: none !important; }
+}
+
+/* ---- Con trỏ chuột "Bản in riso" (chỉ áp dụng trên desktop có chuột) ---- */
+@media (hover: hover) and (pointer: fine) {
+  html,
+  body {
+    cursor: url("/static/cursors/riso-default.svg") 5 3, default;
+  }
+
+  a,
+  button,
+  select,
+  summary,
+  [role="button"],
+  input[type="checkbox"],
+  input[type="radio"],
+  input[type="range"],
+  label[for],
+  .btn,
+  .nav-item,
+  .format-check,
+  .manga-card,
+  .chapter-row,
+  .toolbar-btn,
+  .chapter-select,
+  .zone-prev,
+  .zone-next {
+    cursor: url("/static/cursors/riso-pointer.svg") 11 3, pointer;
+  }
+
+  input[type="text"],
+  input[type="url"],
+  input[type="search"],
+  input[type="number"],
+  input[type="password"],
+  textarea,
+  [contenteditable="true"] {
+    cursor: url("/static/cursors/riso-text.svg") 16 15, text;
+  }
+
+  :disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
+  }
 }

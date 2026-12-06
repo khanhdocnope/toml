@@ -248,8 +248,14 @@ button, input, select, textarea {
   color: var(--text-dim);
 }
 .url-input:focus {
-  outline: none;
   border-color: var(--accent);
+}
+.url-input:focus:not(:focus-visible) {
+  outline: none;
+}
+.url-input:focus-visible {
+  outline: 2px solid var(--ink2, var(--accent));
+  outline-offset: 2px;
 }
 
 .url-kbd {
@@ -548,8 +554,14 @@ button, input, select, textarea {
   font-size: 12px;
 }
 .input:focus, .select:focus, .textarea:focus {
-  outline: none;
   border-color: var(--accent);
+}
+.input:focus:not(:focus-visible), .select:focus:not(:focus-visible), .textarea:focus:not(:focus-visible) {
+  outline: none;
+}
+.input:focus-visible, .select:focus-visible, .textarea:focus-visible {
+  outline: 2px solid var(--ink2, var(--accent));
+  outline-offset: 2px;
 }
 
 /* ==========================================================================
@@ -756,9 +768,15 @@ button, input, select, textarea {
 }
 
 .result-title-input:focus {
-  outline: none;
   border-color: var(--accent);
   background: var(--surface);
+}
+.result-title-input:focus:not(:focus-visible) {
+  outline: none;
+}
+.result-title-input:focus-visible {
+  outline: 2px solid var(--ink2, var(--accent));
+  outline-offset: 2px;
 }
 
 .result-badges {
@@ -1711,6 +1729,32 @@ button, input, select, textarea {
 .modal-dialog-wide {
   max-width: 720px;
 }
+.verify-modal-backdrop {
+  z-index: 200;
+}
+.verify-modal-dialog {
+  max-width: min(920px, 92vw);
+  width: min(920px, 92vw);
+  display: flex;
+  flex-direction: column;
+  animation: none !important;
+}
+.verify-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+.verify-modal-title-wrap {
+  min-width: 0;
+  flex: 1 1 240px;
+}
+.verify-webview-slot {
+  width: 100%;
+  height: min(640px, 76vh);
+  background: var(--bg);
+}
 .lib-detail-top {
   display: grid;
   grid-template-columns: 150px minmax(0, 1fr);
@@ -2057,10 +2101,22 @@ button, input, select, textarea {
   }
 }
 
+@media (max-width: 768px) {
+  .btn,
+  .format-check,
+  .nav-item {
+    min-height: 44px;
+  }
+}
+
 @media (max-width: 480px) {
   .path-row {
-    flex-direction: column;
-    align-items: stretch;
+    flex-direction: row;
+    align-items: center;
+  }
+  .path-row .input {
+    min-width: 0;
+    flex: 1;
   }
   .slider-row .input {
     width: 56px;

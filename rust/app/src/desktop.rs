@@ -28,6 +28,7 @@ pub fn pick_desktop_port(host: [u8; 4], preferred: u16) -> u16 {
     preferred
 }
 
+#[allow(dead_code)]
 pub fn launch_app_window(base_url: &str, data_dir: &Path) -> Option<Child> {
     let app_profile = data_dir.join("app_profile");
     let _ = std::fs::create_dir_all(&app_profile);

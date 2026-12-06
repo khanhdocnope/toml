@@ -824,3 +824,336 @@ async fn numeric_pattern_probe_failover_across_observed_hosts() {
     // Page 3 defaulted to c1, returned 404, failed over to observed c2
     assert_eq!(got.pages[2], format!("http://{c2}/img/003.jpg"));
 }
+
+#[tokio::test]
+async fn convention_archive_url_does_not_trigger_paged_gallery_or_404_storm() {
+    use mangadl_core::errors::ErrorCode;
+    use mangadl_extractors::is_crowdsec_or_ip_ban;
+
+    let archive_html = r#"
+    <html><body>
+      <h1>Convention: C106</h1>
+      <a href="/convention/c106/">C106</a>
+      <a href="/convention/c105/">C105</a>
+      <div class="manga-grid">
+        <a href="/hentai/item-one/"><img src="https://cdn.example.test/thumb/a.jpg" width="250" height="350"></a>
+        <a href="/hentai/item-two/"><img src="https://cdn.example.test/thumb/b.jpg" width="250" height="350"></a>
+        <a href="/hentai/item-three/"><img src="https://cdn.example.test/thumb/c.jpg" width="250" height="350"></a>
+        <a href="/hentai/item-four/"><img src="https://cdn.example.test/thumb/d.jpg" width="250" height="350"></a>
+      </div>
+    </body></html>
+    "#;
+    let doc = Html::parse_document(archive_html);
+    assert!(
+        detect_paged_gallery(&doc, "https://hentairead.com/convention/c106/").is_none(),
+        "archive slug c106 must not be mistaken for a 106-page gallery"
+    );
+    let cand = extract_image_candidates(archive_html, "https://hentairead.com/convention/c106/");
+    assert!(
+        cand.pages.is_empty(),
+        "clickable series cover grid must not be treated as chapter pages"
+    );
+
+    let crowdsec_html = "<html><body><h1>CrowdSec Access Forbidden</h1><p>You are unable to visit the website.</p><!-- cloudflare --></body></html>";
+    assert!(is_crowdsec_or_ip_ban(crowdsec_html));
+    assert!(!is_cloudflare_challenge(crowdsec_html, 403));
+
+    let app = Router::new()
+        .route("/convention/c106/", get(move || async move { AxumHtml(archive_html) }))
+        .route("/blocked", get(move || async move { (axum::http::StatusCode::FORBIDDEN, AxumHtml(crowdsec_html)) }));
+    let ls = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = ls.local_addr().unwrap();
+    tokio::spawn(async move { let _ = axum::serve(ls, app).await; });
+
+    let tmp = std::env::temp_dir().join("mangadl_extractors_test_cookies_c106");
+    let ctx = ExtractorContext::new(CookieStore::new(&tmp), true).with_rolling_gallery(true);
+    let ext = GenericExtractor::new();
+    let meta = ext
+        .fetch_metadata(&format!("http://{addr}/convention/c106/"), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(meta.kind, "listing");
+
+    // Ngay cả khi truyền kind_hint="chapter", trang taxonomy /convention/ vẫn phải là listing và không probe /1..N.
+    let forced = ext
+        .fetch_metadata_with_hint(&format!("http://{addr}/convention/c106/"), &ctx, Some("chapter"))
+        .await
+        .unwrap();
+    assert_eq!(forced.kind, "listing");
+
+    let ch_err = ext
+        .fetch_chapter_pages(&format!("http://{addr}/convention/c106/"), &ctx)
+        .await
+        .unwrap_err();
+    assert_eq!(ch_err.code, ErrorCode::NoImages);
+
+    let err = ext
+        .fetch_chapter_pages(&format!("http://{addr}/blocked"), &ctx)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Http403);
+}
+
+#[test]
+fn paged_gallery_next_only_page_one_and_reader_container_priority() {
+    use mangadl_extractors::candidates::extract_paged_gallery_candidates;
+
+    let p1_next_only = r#"
+    <html><body>
+      <div>1 / 4</div>
+      <a href="/g/687956/2/"><img src="https://i.example.test/687956/1.jpg"></a>
+    </body></html>"#;
+    let info = detect_paged_gallery(&Html::parse_document(p1_next_only), "https://nhentai.net/g/687956/1/").unwrap();
+    assert_eq!(info.total_pages, 4);
+    assert_eq!(info.page_urls[3], "https://nhentai.net/g/687956/4/");
+
+    let reader_vs_sidebar = r#"
+    <html><body>
+      <div class="sidebar">
+        <img src="https://cdn.example.test/ads/promo_big.jpg" width="400" height="600" />
+      </div>
+      <div id="image-container" class="reading-content">
+        <img src="https://cdn.example.test/chapters/p3.webp" />
+      </div>
+    </body></html>"#;
+    let cands = extract_paged_gallery_candidates(reader_vs_sidebar, "https://site.test/read/3/");
+    assert_eq!(cands.first().map(String::as_str), Some("https://cdn.example.test/chapters/p3.webp"));
+}
+
+#[tokio::test]
+async fn suspicious_single_image_escalates_to_browser_backend() {
+    use async_trait::async_trait;
+    use mangadl_core::errors::AppError;
+    use mangadl_extractors::{BrowserBackend, BrowserChapterResult};
+
+    struct MockBrowser;
+
+    #[async_trait]
+    impl BrowserBackend for MockBrowser {
+        async fn fetch_series_html(&self, url: &str) -> Result<(String, String), AppError> {
+            let thumbs = (1..=4)
+                .map(|i| format!(r#"<a href="/g/999/{i}/"><img src="/t/{i}.jpg"></a>"#))
+                .collect::<String>();
+            Ok((format!("<html><body><h1>Gallery</h1><div>4 pages</div>{thumbs}</body></html>"), url.to_string()))
+        }
+
+        async fn extract_chapter(&self, url: &str) -> Result<BrowserChapterResult, AppError> {
+            Ok(BrowserChapterResult {
+                pages: vec![
+                    "https://cdn.test/1.jpg".into(),
+                    "https://cdn.test/2.jpg".into(),
+                    "https://cdn.test/3.jpg".into(),
+                    "https://cdn.test/4.jpg".into(),
+                ],
+                confidence: 0.9,
+                reading_mode: "paged".into(),
+                title: "Gallery".into(),
+                final_url: url.to_string(),
+                mode: "mock".into(),
+                derived_gallery: false,
+                largest_image_url: String::new(),
+            })
+        }
+    }
+
+    let app = Router::new().route(
+        "/g/999/",
+        get(|| async {
+            AxumHtml(r#"<html><body><h1>Gallery</h1><div>24 pages</div><div class="reader"><img src="https://cdn.test/cover.jpg" width="600" height="900"></div></body></html>"#)
+        }),
+    );
+    let ls = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = ls.local_addr().unwrap();
+    tokio::spawn(async move { let _ = axum::serve(ls, app).await; });
+
+    let tmp = std::env::temp_dir().join("mangadl_extractors_test_cookies_escalate");
+    let ctx = ExtractorContext::new(CookieStore::new(&tmp), true).with_browser(Arc::new(MockBrowser));
+    let meta = GenericExtractor::new()
+        .fetch_metadata(&format!("http://{addr}/g/999/"), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(meta.kind, "chapter");
+    assert_eq!(meta.reading_mode, "paged");
+    assert_eq!(meta.image_count, Some(4));
+}
+
+#[test]
+fn pick_gallery_page_image_returns_none_when_all_candidates_duplicate_baseline() {
+    use mangadl_extractors::candidates::pick_gallery_page_image;
+    use mangadl_extractors::classifier::{PageKind, classify_html};
+    use mangadl_extractors::{BlockOrGate, detect_block_or_gate};
+
+    let baseline = vec![
+        vec!["https://cdn.test/banner.jpg".to_string(), "https://cdn.test/cover.jpg".to_string()],
+        vec!["https://cdn.test/banner.jpg".to_string(), "https://cdn.test/cover.jpg".to_string()],
+    ];
+    let page3_all_dup = vec![
+        "https://cdn.test/banner.jpg".to_string(),
+        "https://cdn.test/cover.jpg".to_string(),
+    ];
+    assert_eq!(
+        pick_gallery_page_image(3, &page3_all_dup, &baseline),
+        None,
+        "must return None when all candidates match baseline_samples"
+    );
+
+    let listing_cls = classify_html(
+        r#"<html><body><a href="/tag/action/">Action</a></body></html>"#,
+        "https://site.test/tag/action/",
+        Some("chapter"),
+    );
+    assert!(matches!(listing_cls.kind, PageKind::Listing));
+
+    let age_html = "<html><body><h1>Adult Content</h1><p>Are you 18 years or older?</p><button>Yes, I'm 18</button></body></html>";
+    assert_eq!(detect_block_or_gate(age_html, 200), Some(BlockOrGate::AgeGate));
+}
+
+#[tokio::test]
+async fn fetch_gallery_page_image_falls_back_to_browser_when_http_has_only_duplicates() {
+    use async_trait::async_trait;
+    use mangadl_core::errors::AppError;
+    use mangadl_extractors::{BrowserBackend, BrowserChapterResult, fetch_gallery_page_image};
+
+    struct JsPageBrowser;
+
+    #[async_trait]
+    impl BrowserBackend for JsPageBrowser {
+        async fn fetch_series_html(&self, url: &str) -> Result<(String, String), AppError> {
+            Ok((
+                r#"<html><body><div class="reader-area"><img src="https://cdn.test/real_page_3.webp" width="800" height="1200"></div></body></html>"#.into(),
+                url.to_string(),
+            ))
+        }
+
+        async fn extract_chapter(&self, url: &str) -> Result<BrowserChapterResult, AppError> {
+            Ok(BrowserChapterResult {
+                final_url: url.to_string(),
+                ..Default::default()
+            })
+        }
+    }
+
+    let app = Router::new().route(
+        "/g/js/p/3/",
+        get(|| async {
+            AxumHtml(r#"<html><body><img src="https://cdn.test/banner.jpg" width="600" height="900"></body></html>"#)
+        }),
+    );
+    let ls = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = ls.local_addr().unwrap();
+    tokio::spawn(async move { let _ = axum::serve(ls, app).await; });
+
+    let tmp = std::env::temp_dir().join("mangadl_extractors_test_cookies_js_dup");
+    let ctx = ExtractorContext::new(CookieStore::new(&tmp), true).with_browser(Arc::new(JsPageBrowser));
+    let baseline = vec![
+        vec!["https://cdn.test/banner.jpg".to_string(), "https://cdn.test/1.jpg".to_string()],
+        vec!["https://cdn.test/banner.jpg".to_string(), "https://cdn.test/2.jpg".to_string()],
+    ];
+    let url = format!("http://{addr}/g/js/p/3/");
+    let (picked, _) = fetch_gallery_page_image(&url, 3, &url, &baseline, &ctx)
+        .await
+        .unwrap();
+    assert_eq!(picked, "https://cdn.test/real_page_3.webp");
+}
+
+#[test]
+fn browser_result_from_classification_handles_reader_paged_and_listing() {
+    use mangadl_core::errors::ErrorCode;
+    use mangadl_extractors::classifier::{
+        PageKind, browser_result_from_classification, classify_html,
+    };
+
+    let ov_html = r#"
+    <html><body>
+      <a href="/g/777/1/"><img src="https://t.test/1t.jpg"></a>
+      <a href="/g/777/2/"><img src="https://t.test/2t.jpg"></a>
+      <a href="/g/777/3/"><img src="https://t.test/3t.jpg"></a>
+    </body></html>"#;
+    let ov_cls = classify_html(ov_html, "https://site.test/g/777/", None);
+    assert!(matches!(ov_cls.kind, PageKind::ReaderPaged { .. }));
+    assert!(ov_cls.candidates.pages.is_empty());
+
+    let resolved = browser_result_from_classification(
+        ov_cls,
+        ov_html,
+        "https://site.test/g/777/",
+        "Demo".into(),
+        "webview2",
+        Some((
+            vec![
+                "https://i.test/1.jpg".into(),
+                "https://i.test/2.jpg".into(),
+                "https://i.test/3.jpg".into(),
+            ],
+            true,
+        )),
+    )
+    .unwrap();
+    assert_eq!(resolved.reading_mode, "paged");
+    assert!(resolved.derived_gallery);
+    assert_eq!(resolved.pages.len(), 3);
+
+    let reader_p1 = r#"
+    <html><body>
+      <div>1 / 3</div>
+      <div id="image-container"><img src="https://i.test/galleries/777/a1.jpg" width="800" height="1200"></div>
+      <a href="/g/777/2/">Next</a>
+      <script>var list = ["https://i.test/galleries/777/a1.jpg","https://i.test/galleries/777/b2.jpg","https://i.test/galleries/777/c3.jpg"];</script>
+    </body></html>"#;
+    let p1_cls = classify_html(reader_p1, "https://site.test/g/777/1/", None);
+    assert!(matches!(p1_cls.kind, PageKind::ReaderPaged { .. }));
+    let p1_res = browser_result_from_classification(
+        p1_cls,
+        reader_p1,
+        "https://site.test/g/777/1/",
+        "Demo".into(),
+        "webview2",
+        None,
+    )
+    .unwrap();
+    assert_eq!(p1_res.reading_mode, "paged");
+    assert_eq!(p1_res.pages.len(), 3);
+    assert_eq!(p1_res.pages[1], "https://i.test/galleries/777/b2.jpg");
+
+    let list_cls = classify_html(
+        r#"<html><body><a href="/tag/action/">Action</a></body></html>"#,
+        "https://site.test/tag/action/",
+        None,
+    );
+    let err = browser_result_from_classification(
+        list_cls,
+        "",
+        "https://site.test/tag/action/",
+        "Tag".into(),
+        "webview2",
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NoImages);
+}
+
+#[test]
+fn pick_gallery_page_image_ignores_repeated_banner_at_index_zero_for_baseline_dirs() {
+    use mangadl_extractors::candidates::pick_gallery_page_image;
+
+    let baseline = vec![
+        vec![
+            "https://ads.test/top/repeated_banner.jpg".to_string(),
+            "https://img.test/chapter1/hash_aa.webp".to_string(),
+        ],
+        vec![
+            "https://ads.test/top/repeated_banner.jpg".to_string(),
+            "https://img.test/chapter1/hash_bb.webp".to_string(),
+        ],
+    ];
+    let p3_candidates = vec![
+        "https://ads.test/sidebar/unseen_promo.jpg".to_string(),
+        "https://img.test/chapter1/hash_cc.webp".to_string(),
+    ];
+    let picked = pick_gallery_page_image(3, &p3_candidates, &baseline);
+    assert_eq!(
+        picked.as_deref(),
+        Some("https://img.test/chapter1/hash_cc.webp"),
+        "must ignore index-0 repeated banner dir and match unique sample dir"
+    );
+}

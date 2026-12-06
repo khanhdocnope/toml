@@ -289,9 +289,15 @@ function nextPage() {
 
 function applyZoom() {
   if (currentMode === 'webtoon') {
-    const baseWidth = 800;
-    const targetWidth = Math.max(400, Math.min(1600, Math.round(baseWidth * (zoomLevel / 100))));
-    elWebtoonView.style.maxWidth = `${targetWidth}px`;
+    if (window.innerWidth <= 768) {
+      elWebtoonView.style.maxWidth = 'none';
+      elWebtoonView.style.width = `${zoomLevel}%`;
+    } else {
+      elWebtoonView.style.width = '100%';
+      const baseWidth = 800;
+      const targetWidth = Math.max(400, Math.min(1600, Math.round(baseWidth * (zoomLevel / 100))));
+      elWebtoonView.style.maxWidth = `${targetWidth}px`;
+    }
   } else {
     elMangaCurrentImg.style.transform = zoomLevel === 100 ? 'none' : `scale(${zoomLevel / 100})`;
   }
@@ -336,8 +342,11 @@ function setMode(mode) {
 }
 
 function updateModeUI() {
-  elBtnWebtoon.classList.toggle('active', currentMode === 'webtoon');
-  elBtnManga.classList.toggle('active', currentMode === 'manga');
+  const isWebtoon = currentMode === 'webtoon';
+  elBtnWebtoon.classList.toggle('active', isWebtoon);
+  elBtnManga.classList.toggle('active', !isWebtoon);
+  elBtnWebtoon.setAttribute('aria-pressed', String(isWebtoon));
+  elBtnManga.setAttribute('aria-pressed', String(!isWebtoon));
 }
 
 function setupEventListeners() {
@@ -382,6 +391,18 @@ function setupEventListeners() {
 
   elZonePrev.addEventListener('click', prevPage);
   elZoneNext.addEventListener('click', nextPage);
+
+  // Tap center reading area to toggle top/bottom reader controls on mobile & desktop
+  elWebtoonView.addEventListener('click', (e) => {
+    if (e.target.closest('a, button, input, select')) return;
+    document.body.classList.toggle('reader-ui-hidden');
+  });
+  const elMangaStage = document.getElementById('mangaStage');
+  if (elMangaStage) {
+    elMangaStage.addEventListener('click', () => {
+      document.body.classList.toggle('reader-ui-hidden');
+    });
+  }
 
   window.addEventListener('scroll', updateScrollProgress, { passive: true });
 

@@ -57,6 +57,8 @@ const STRINGS = {
     noChaptersMatch: 'Không tìm thấy chapter phù hợp bộ lọc.',
     unknownTitle: 'Không nhận diện được trang truyện hoặc chapter',
     unknownDefaultHint: 'Trang có thể yêu cầu đăng nhập/cookies hoặc cần mở bằng trình duyệt Playwright.',
+    listingTitle: 'Đây là trang danh mục / tag (không phải trang truyện hay chapter)',
+    listingHint: 'Liên kết này liệt kê nhiều truyện hoặc kết quả tìm kiếm. Hãy bấm vào một truyện cụ thể trên web rồi dán đường dẫn của truyện đó.',
     tryAsSeries: 'Thử dạng Trang truyện',
     tryAsChapter: 'Thử dạng 1 Chapter',
     switchToSeries: 'Phân tích lại dạng Trang truyện',

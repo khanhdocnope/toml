@@ -7,69 +7,70 @@
   <link rel="stylesheet" href="/static/css/app.css">
   <link rel="stylesheet" href="/static/css/reader.css">
   <link rel="icon" type="image/png" href="/static/img/app-icon.png">
-  <script>
-    (function () {
-      try {
-        var t = localStorage.getItem('mangadl_theme') || 'system';
-        var eff = (t === 'light' || t === 'dark')
-          ? t
-          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
-        document.documentElement.setAttribute('data-theme', eff);
-      } catch (e) {}
-    })();
-  </script>
+  <script src="/static/js/theme-init.js"></script>
 </head>
 <body class="reader-body">
 
   <header id="readerToolbar" class="reader-toolbar">
-    <div class="toolbar-group">
-      <a id="readerBackLink" href="/#history" class="toolbar-btn" title="Quay lại Lịch sử">
+    <div class="toolbar-group toolbar-group-title">
+      <a id="readerBackLink" href="/#history" class="toolbar-btn toolbar-btn-back" title="Quay lại Lịch sử" aria-label="Quay lại">
         <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" d="M10 19l-7-7m0 0l7-7m-7 7h18"/>
         </svg>
         <span id="readerBackLabel">Lịch sử</span>
       </a>
       <div class="toolbar-title-wrap">
-        <div id="readerMangaTitle" class="manga-name">Truyện</div>
+        <h1 id="readerMangaTitle" class="manga-name">Truyện</h1>
         <div id="readerChapterTitle" class="chapter-name">Chapter</div>
       </div>
-    </div>
-
-    <div class="toolbar-group">
-      <button type="button" id="btnPrevChapter" class="toolbar-btn" title="Chapter trước" aria-label="Chapter trước">
-        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/>
-        </svg>
-      </button>
-      <select id="chapterSelect" class="chapter-select" aria-label="Chọn chapter">
-        <option value="">Đang tải danh sách chapter…</option>
-      </select>
-      <button type="button" id="btnNextChapter" class="toolbar-btn" title="Chapter sau" aria-label="Chapter sau">
-        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/>
-        </svg>
-      </button>
-    </div>
-
-    <div class="toolbar-group">
-      <button type="button" id="btnWebtoonMode" class="toolbar-btn active" title="Chế độ Webtoon (cuộn dọc)">
-        <span>Webtoon</span>
-      </button>
-      <button type="button" id="btnMangaMode" class="toolbar-btn" title="Chế độ Manga (từng trang)">
-        <span>Manga</span>
-      </button>
-
-      <div class="zoom-group">
-        <button type="button" id="btnZoomOut" class="toolbar-btn" title="Thu nhỏ">-</button>
-        <button type="button" id="btnZoomReset" class="toolbar-btn mono" title="Đặt lại zoom">100%</button>
-        <button type="button" id="btnZoomIn" class="toolbar-btn" title="Phóng to">+</button>
-      </div>
-
-      <button type="button" id="btnFullscreen" class="toolbar-btn" title="Toàn màn hình" aria-label="Toàn màn hình">
+      <button type="button" id="btnFullscreen" class="toolbar-btn toolbar-btn-fullscreen" title="Toàn màn hình" aria-label="Toàn màn hình">
         <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" d="M4 8V4m0 0h4M4 4l5 5m11-5h-4m4 0v4m0 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4"/>
         </svg>
       </button>
+    </div>
+
+    <div class="reader-controls-dock">
+      <div class="toolbar-group toolbar-group-chapters">
+        <button type="button" id="btnPrevChapter" class="toolbar-btn toolbar-btn-icon" title="Chapter trước" aria-label="Chapter trước">
+          <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/>
+          </svg>
+        </button>
+        <select id="chapterSelect" class="chapter-select" aria-label="Chọn chapter">
+          <option value="">Đang tải danh sách chapter…</option>
+        </select>
+        <button type="button" id="btnNextChapter" class="toolbar-btn toolbar-btn-icon" title="Chapter sau" aria-label="Chapter sau">
+          <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="toolbar-group toolbar-group-tools">
+        <div class="mode-group" role="group" aria-label="Chế độ đọc">
+          <button type="button" id="btnWebtoonMode" class="toolbar-btn active" title="Chế độ Webtoon (cuộn dọc)" aria-pressed="true">
+            <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="6" y="3" width="12" height="7" rx="1.5"/>
+              <rect x="6" y="14" width="12" height="7" rx="1.5"/>
+            </svg>
+            <span class="mode-label">Webtoon</span>
+          </button>
+          <button type="button" id="btnMangaMode" class="toolbar-btn" title="Chế độ Manga (từng trang)" aria-pressed="false">
+            <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="4" width="8" height="16" rx="1.5"/>
+              <rect x="13" y="4" width="8" height="16" rx="1.5"/>
+            </svg>
+            <span class="mode-label">Manga</span>
+          </button>
+        </div>
+
+        <div class="zoom-group" role="group" aria-label="Thu phóng">
+          <button type="button" id="btnZoomOut" class="toolbar-btn" title="Thu nhỏ" aria-label="Thu nhỏ">−</button>
+          <button type="button" id="btnZoomReset" class="toolbar-btn mono" title="Đặt lại zoom" aria-label="Đặt lại thu phóng">100%</button>
+          <button type="button" id="btnZoomIn" class="toolbar-btn" title="Phóng to" aria-label="Phóng to">+</button>
+        </div>
+      </div>
     </div>
   </header>
 

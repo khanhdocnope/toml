@@ -14,8 +14,8 @@ use mangadl_db::{Database, ExportRow, ImagePatch, ImageRow, JobPatch, JobRow, Pa
 use mangadl_extractors::candidates::{collect_observed_cdn_hosts, rewrite_url_host};
 use mangadl_extractors::http::{build_http_client, header_map_from_pairs};
 use mangadl_extractors::{
-    ExtractorContext, build_cookie_header_for_url, clean_site_name, fetch_chapter_pages,
-    fetch_gallery_page_image,
+    BrowserBackend, ExtractorContext, build_cookie_header_for_url, clean_site_name,
+    fetch_chapter_pages, fetch_gallery_page_image,
 };
 use mangadl_media::exporter::{ComicInfo, export_chapter};
 use mangadl_media::validate::{check_disk_space, generate_thumbnail, validate_image_bytes, write_bytes_atomic};
@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, Notify, Semaphore};
@@ -58,7 +59,7 @@ pub struct EnrichedJob {
     pub exports: Vec<ExportRow>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobLogEntry {
     pub job_id: i64,
     pub level: String,
@@ -189,6 +190,7 @@ struct ServiceInner {
     paused_jobs: Mutex<HashSet<i64>>,
     cancelled_jobs: Mutex<HashSet<i64>>,
     host_limiter: Arc<AdaptiveHostLimiter>,
+    custom_backend: Mutex<Option<Arc<dyn BrowserBackend>>>,
     job_logs: Mutex<HashMap<i64, Vec<JobLogEntry>>>,
 }
 
@@ -214,9 +216,21 @@ impl DownloaderService {
                 paused_jobs: Mutex::new(HashSet::new()),
                 cancelled_jobs: Mutex::new(HashSet::new()),
                 host_limiter: Arc::new(AdaptiveHostLimiter::new()),
+                custom_backend: Mutex::new(None),
                 job_logs: Mutex::new(HashMap::new()),
             }),
         }
+    }
+
+    pub async fn set_browser_backend(&self, backend: Arc<dyn BrowserBackend>) {
+        *self.inner.custom_backend.lock().await = Some(backend);
+    }
+
+    async fn resolve_browser_backend(&self, allow_private: bool) -> Arc<dyn BrowserBackend> {
+        if let Some(custom) = self.inner.custom_backend.lock().await.clone() {
+            return custom;
+        }
+        Arc::new(CdpBrowserBackend::new(self.browser_pool.clone(), allow_private))
     }
 
     pub async fn start(&self) {
@@ -285,18 +299,75 @@ impl DownloaderService {
                 buf.drain(..excess);
             }
         }
+        let logs_dir = self.paths.logs_dir.clone();
+        let entry_disk = entry.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            use std::io::Write;
+            let _ = std::fs::create_dir_all(&logs_dir);
+            let job_log_path = logs_dir.join(format!("job-{}.log", entry_disk.job_id));
+            if let Ok(json_line) = serde_json::to_string(&entry_disk)
+                && let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&job_log_path)
+            {
+                let _ = writeln!(f, "{json_line}");
+            }
+            let app_log_path = logs_dir.join("app.log");
+            if let Ok(meta) = std::fs::metadata(&app_log_path)
+                && meta.len() > 5 * 1024 * 1024
+            {
+                let _ = std::fs::rename(&app_log_path, logs_dir.join("app.log.1"));
+            }
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&app_log_path)
+            {
+                let _ = writeln!(
+                    f,
+                    "[{}] [{}] [job#{}] {}",
+                    entry_disk.time,
+                    entry_disk.level.to_ascii_uppercase(),
+                    entry_disk.job_id,
+                    entry_disk.message
+                );
+            }
+        })
+        .await;
         self.event_bus
             .emit("log", serde_json::to_value(&entry).unwrap_or(Value::Null));
     }
 
     async fn get_job_logs(&self, job_id: i64) -> Vec<JobLogEntry> {
-        self.inner
+        let mem = self
+            .inner
             .job_logs
             .lock()
             .await
             .get(&job_id)
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if !mem.is_empty() {
+            return mem;
+        }
+        let job_log_path = self.paths.logs_dir.join(format!("job-{job_id}.log"));
+        tokio::task::spawn_blocking(move || {
+            let Ok(raw) = std::fs::read_to_string(&job_log_path) else {
+                return Vec::new();
+            };
+            let mut entries: Vec<JobLogEntry> = raw
+                .lines()
+                .filter_map(|line| serde_json::from_str::<JobLogEntry>(line).ok())
+                .collect();
+            if entries.len() > 200 {
+                let excess = entries.len() - 200;
+                entries.drain(..excess);
+            }
+            entries
+        })
+        .await
+        .unwrap_or_default()
     }
 
     async fn enrich_job(&self, job: Option<JobRow>) -> Option<EnrichedJob> {
@@ -404,7 +475,7 @@ impl DownloaderService {
         } else {
             input.series_title.trim().to_string()
         };
-        let series_slug = slugify_vi(&series_title, 100);
+        let series_slug = slugify_vi(&series_title, 70);
         let domain = clean_site_name(&series_url);
 
         let dl_root = settings
@@ -449,7 +520,13 @@ impl DownloaderService {
                 meta_payload
                     .entry("id".to_string())
                     .or_insert_with(|| Value::String(series_slug.clone()));
-                meta_payload.insert("title".to_string(), Value::String(series_title.clone()));
+                let has_existing_title = meta_payload
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty() && s.trim() != "Untitled");
+                if !has_existing_title {
+                    meta_payload.insert("title".to_string(), Value::String(series_title.clone()));
+                }
                 if series_author != "Unknown" || !meta_payload.contains_key("author") {
                     meta_payload.insert("author".to_string(), Value::String(series_author));
                 }
@@ -459,7 +536,11 @@ impl DownloaderService {
                         Value::String(series_description),
                     );
                 }
-                if !series_cover_url.is_empty() && !series_cover_url.starts_with("data:") {
+                let has_existing_cover = meta_payload
+                    .get("cover_url")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                if !has_existing_cover && !series_cover_url.is_empty() && !series_cover_url.starts_with("data:") {
                     meta_payload.insert(
                         "cover_url".to_string(),
                         Value::String(series_cover_url.clone()),
@@ -986,6 +1067,7 @@ impl DownloaderService {
             let _ = std::fs::remove_dir_all(&thumbs_dir);
         }
         self.inner.job_logs.lock().await.remove(&job_id);
+        let _ = std::fs::remove_file(self.paths.logs_dir.join(format!("job-{job_id}.log")));
         self.db.delete_job(job_id).await.unwrap_or(false)
     }
 
@@ -1121,7 +1203,7 @@ impl DownloaderService {
                 self.log_job(job_id, "info", format!("Đang phân tích trang ảnh: {chapter_url}"))
                     .await;
 
-                let backend = Arc::new(CdpBrowserBackend::new(self.browser_pool.clone(), allow_private));
+                let backend = self.resolve_browser_backend(allow_private).await;
                 let ctx = ExtractorContext::new(self.cookies.clone(), allow_private)
                     .with_browser(backend)
                     .with_host_limiter(self.inner.host_limiter.clone(), site_max_conn)
@@ -1374,10 +1456,18 @@ impl DownloaderService {
             let client = build_http_client(allow_private)?;
             let cdn_hosts = Arc::new(Mutex::new(initial_cdn_hosts));
             let rolling_samples = Arc::new(Mutex::new(initial_rolling_samples));
+            let rolling_backend = self.resolve_browser_backend(allow_private).await;
+            let rolling_aborted = Arc::new(AtomicBool::new(false));
             let rolling_ctx = ExtractorContext::new(self.cookies.clone(), allow_private)
+                .with_browser(rolling_backend)
                 .with_host_limiter(self.inner.host_limiter.clone(), site_max_conn)
-                .with_site_jitter(delay_min, delay_max);
+                .with_site_jitter(delay_min, delay_max)
+                .with_cancel_flag(rolling_aborted.clone());
+            let is_rolling_job = !rolling_page_urls.is_empty();
             let rolling_page_urls = Arc::new(rolling_page_urls);
+            let rolling_streak = Arc::new(AtomicUsize::new(0));
+            let rolling_tok = tok.child_token();
+            let rolling_abort_reason: Arc<Mutex<Option<(String, String)>>> = Arc::new(Mutex::new(None));
 
             let futs = pending_rows.into_iter().map(|row| {
                 let svc = self.clone();
@@ -1394,20 +1484,78 @@ impl DownloaderService {
                 let reading_mode = reading_mode.clone();
                 let settings = settings.clone();
                 let tok = tok.clone();
+                let rolling_tok = rolling_tok.clone();
                 let cdn_hosts = cdn_hosts.clone();
                 let rolling_samples = rolling_samples.clone();
                 let rolling_ctx = rolling_ctx.clone();
                 let rolling_page_urls = rolling_page_urls.clone();
+                let rolling_streak = rolling_streak.clone();
+                let rolling_aborted = rolling_aborted.clone();
+                let rolling_abort_reason = rolling_abort_reason.clone();
 
                 async move {
-                    let Ok(_permit) = image_sem.acquire().await else {
+                    let mut target_url = row.url.clone();
+                    let is_rolling_row = is_rolling_job && target_url.starts_with(GALLERY_PAGE_PREFIX);
+                    let permit_opt = if is_rolling_row {
+                        tokio::select! {
+                            biased;
+                            _ = rolling_tok.cancelled() => None,
+                            res = image_sem.acquire() => res.ok(),
+                        }
+                    } else {
+                        image_sem.acquire().await.ok()
+                    };
+                    let Some(_permit) = permit_opt else {
+                        if is_rolling_row && rolling_aborted.load(Ordering::Relaxed) {
+                            let (acode, amsg) = rolling_abort_reason
+                                .lock()
+                                .await
+                                .clone()
+                                .unwrap_or_else(|| (
+                                    "HTTP_403".into(),
+                                    "Đã ngắt sớm chế độ cuốn chiếu do lỗi/trùng ảnh liên tiếp.".into(),
+                                ));
+                            let outcome = svc
+                                .fail_image(job_id, row.idx, row.attempts, &acode, &amsg)
+                                .await;
+                            let _guard = counter_lock.lock().await;
+                            if let ImageOutcome::Failed(code, msg) = outcome {
+                                *failed_count.lock().await += 1;
+                                let mut fe = first_error.lock().await;
+                                if fe.is_none() {
+                                    *fe = Some((code, msg));
+                                }
+                            }
+                        }
                         return;
                     };
                     if svc.is_paused_or_cancelled(job_id, &tok).await.is_some() {
                         return;
                     }
 
-                    let mut target_url = row.url.clone();
+                    if is_rolling_row && rolling_aborted.load(Ordering::Relaxed) {
+                        let (acode, amsg) = rolling_abort_reason
+                            .lock()
+                            .await
+                            .clone()
+                            .unwrap_or_else(|| (
+                                "HTTP_403".into(),
+                                "Đã ngắt sớm chế độ cuốn chiếu do lỗi/trùng ảnh liên tiếp.".into(),
+                            ));
+                        let outcome = svc
+                            .fail_image(job_id, row.idx, row.attempts, &acode, &amsg)
+                            .await;
+                        let _guard = counter_lock.lock().await;
+                        if let ImageOutcome::Failed(code, msg) = outcome {
+                            *failed_count.lock().await += 1;
+                            let mut fe = first_error.lock().await;
+                            if fe.is_none() {
+                                *fe = Some((code, msg));
+                            }
+                        }
+                        return;
+                    }
+
                     let mut page_referer = rolling_page_urls
                         .get(row.idx.saturating_sub(1) as usize)
                         .cloned();
@@ -1415,17 +1563,27 @@ impl DownloaderService {
                     if let Some(page_url) = target_url.strip_prefix(GALLERY_PAGE_PREFIX).map(str::to_string) {
                         page_referer = Some(page_url.clone());
                         let baseline = rolling_samples.lock().await.clone();
-                        match fetch_gallery_page_image(
-                            &page_url,
-                            row.idx.max(1) as usize,
-                            &page_url,
-                            &baseline,
-                            &rolling_ctx,
-                        )
-                        .await
-                        {
-                            Ok((resolved_img, _cands)) => {
+                        let page_res = tokio::select! {
+                            biased;
+                            _ = rolling_tok.cancelled() => Err(AppError::new(ErrorCode::Cancelled)
+                                .with_detail("Đã ngắt sớm chế độ cuốn chiếu.")),
+                            res = fetch_gallery_page_image(
+                                &page_url,
+                                row.idx.max(1) as usize,
+                                &page_url,
+                                &baseline,
+                                &rolling_ctx,
+                            ) => res,
+                        };
+                        match page_res {
+                            Ok((resolved_img, cands)) => {
                                 target_url = resolved_img.clone();
+                                if !cands.is_empty() {
+                                    let mut rs = rolling_samples.lock().await;
+                                    if rs.len() < 8 {
+                                        rs.push(cands);
+                                    }
+                                }
                                 let _ = svc
                                     .db
                                     .update_image(
@@ -1448,8 +1606,42 @@ impl DownloaderService {
                                 }
                             }
                             Err(e) => {
+                                let (fail_code, fail_msg) = if e.code == ErrorCode::Cancelled
+                                    && rolling_aborted.load(Ordering::Relaxed)
+                                {
+                                    rolling_abort_reason
+                                        .lock()
+                                        .await
+                                        .clone()
+                                        .unwrap_or_else(|| (e.code.as_str().to_string(), e.message.clone()))
+                                } else {
+                                    if matches!(
+                                        e.code,
+                                        ErrorCode::Http404
+                                            | ErrorCode::Http403
+                                            | ErrorCode::CloudflareChallenge
+                                            | ErrorCode::NoImages
+                                    ) {
+                                        let n = rolling_streak.fetch_add(1, Ordering::SeqCst) + 1;
+                                        if n >= 3 && !rolling_aborted.swap(true, Ordering::SeqCst) {
+                                            *rolling_abort_reason.lock().await =
+                                                Some((e.code.as_str().to_string(), e.message.clone()));
+                                            rolling_tok.cancel();
+                                            svc.log_job(
+                                                job_id,
+                                                "warn",
+                                                format!(
+                                                    "Phát hiện {n} trang liên tiếp lỗi [{}] — ngắt sớm chế độ cuốn chiếu.",
+                                                    e.code.as_str()
+                                                ),
+                                            )
+                                            .await;
+                                        }
+                                    }
+                                    (e.code.as_str().to_string(), e.message.clone())
+                                };
                                 let outcome = svc
-                                    .fail_image(job_id, row.idx, row.attempts + 1, e.code.as_str(), &e.message)
+                                    .fail_image(job_id, row.idx, row.attempts + 1, &fail_code, &fail_msg)
                                     .await;
                                 let _guard = counter_lock.lock().await;
                                 if let ImageOutcome::Failed(code, msg) = outcome {
@@ -1484,6 +1676,7 @@ impl DownloaderService {
                     }
 
                     let hosts_snapshot = cdn_hosts.lock().await.clone();
+                    let dl_tok = if is_rolling_row { &rolling_tok } else { &tok };
                     let outcome = svc
                         .download_and_save_image(
                             &client,
@@ -1500,9 +1693,50 @@ impl DownloaderService {
                             row.attempts,
                             if dedupe_enabled { Some(&seen_hashes) } else { None },
                             allow_ext_fallback,
-                            &tok,
+                            dl_tok,
                         )
                         .await;
+
+                    if is_rolling_row {
+                        match &outcome {
+                            ImageOutcome::Done => {
+                                rolling_streak.store(0, Ordering::Relaxed);
+                            }
+                            ImageOutcome::Skipped => {
+                                let n = rolling_streak.fetch_add(1, Ordering::SeqCst) + 1;
+                                if n >= 3 && !rolling_aborted.swap(true, Ordering::SeqCst) {
+                                    *rolling_abort_reason.lock().await = (
+                                        "NO_IMAGES".into(),
+                                        "Ngắt sớm: liên tiếp nhiều trang tải trùng cùng 1 ảnh (SHA-256).".into(),
+                                    )
+                                        .into();
+                                    rolling_tok.cancel();
+                                    svc.log_job(
+                                        job_id,
+                                        "warn",
+                                        format!("Phát hiện {n} trang liên tiếp trùng ảnh SHA-256 — ngắt sớm chế độ cuốn chiếu."),
+                                    )
+                                    .await;
+                                }
+                            }
+                            ImageOutcome::Failed(code, msg)
+                                if matches!(code.as_str(), "HTTP_404" | "HTTP_403") =>
+                            {
+                                let n = rolling_streak.fetch_add(1, Ordering::SeqCst) + 1;
+                                if n >= 3 && !rolling_aborted.swap(true, Ordering::SeqCst) {
+                                    *rolling_abort_reason.lock().await = Some((code.clone(), msg.clone()));
+                                    rolling_tok.cancel();
+                                    svc.log_job(
+                                        job_id,
+                                        "warn",
+                                        format!("Phát hiện {n} trang liên tiếp [{code}] — ngắt sớm chế độ cuốn chiếu."),
+                                    )
+                                    .await;
+                                }
+                            }
+                            ImageOutcome::Failed(_, _) => {}
+                        }
+                    }
 
                     let _guard = counter_lock.lock().await;
                     match outcome {
@@ -1938,6 +2172,7 @@ impl DownloaderService {
                                                 .persist_valid_image(
                                                     job_id,
                                                     idx,
+                                                    &img_url,
                                                     &b,
                                                     chapter_folder,
                                                     reading_mode,
@@ -1990,6 +2225,7 @@ impl DownloaderService {
                             .persist_valid_image(
                                 job_id,
                                 idx,
+                                &img_url,
                                 &data,
                                 chapter_folder,
                                 reading_mode,
@@ -2019,12 +2255,18 @@ impl DownloaderService {
                                 };
                             }
                         } else {
-                            match download_via_browser(&self.browser_pool, &img_url, Some(chapter_url), allow_private).await {
+                            let browser_res = if let Some(custom) = self.inner.custom_backend.lock().await.clone() {
+                                custom.download_image(&img_url, Some(chapter_url)).await
+                            } else {
+                                download_via_browser(&self.browser_pool, &img_url, Some(chapter_url), allow_private).await
+                            };
+                            match browser_res {
                                 Ok(pw_bytes) => {
                                     return self
                                         .persist_valid_image(
                                             job_id,
                                             idx,
+                                            &img_url,
                                             &pw_bytes,
                                             chapter_folder,
                                             reading_mode,
@@ -2102,6 +2344,7 @@ impl DownloaderService {
         &self,
         job_id: i64,
         idx: i64,
+        source_url: &str,
         data: &[u8],
         chapter_folder: &Path,
         reading_mode: &str,
@@ -2137,13 +2380,24 @@ impl DownloaderService {
                         },
                     )
                     .await;
+                self.log_job(
+                    job_id,
+                    "warn",
+                    format!("Ảnh #{idx}: Bỏ qua do trùng SHA-256 ({source_url})"),
+                )
+                .await;
                 return ImageOutcome::Skipped;
             }
         }
 
         let dest = chapter_folder.join(format!("{idx:04}.{}", val.ext));
         if let Err(e) = write_bytes_atomic(&dest, data) {
-            return self.fail_image(job_id, idx, attempts, "DISK_FULL", &e.to_string()).await;
+            let code = if e.kind() == std::io::ErrorKind::StorageFull || e.raw_os_error() == Some(112) {
+                "DISK_FULL"
+            } else {
+                "EXPORT_FAILED"
+            };
+            return self.fail_image(job_id, idx, attempts, code, &e.to_string()).await;
         }
         let thumb_path = self.paths.thumbs_dir.join(job_id.to_string()).join(format!("{idx}.jpg"));
         let dc = dest.clone();
@@ -2202,6 +2456,10 @@ impl DownloaderService {
                 },
             )
             .await;
+        if code != "CANCELLED" {
+            self.log_job(job_id, "error", format!("Ảnh #{idx}: [{code}] {msg}"))
+                .await;
+        }
         self.event_bus.emit(
             "image.failed",
             json!({

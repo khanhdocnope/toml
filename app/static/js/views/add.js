@@ -166,7 +166,18 @@ export function mountAddView(container, { onNavigate } = {}) {
       selectedKeys.clear();
     }
 
-    // 4. Unknown kind
+    // 4. Listing or Unknown kind
+    if (res.kind === 'listing') {
+      container.appendChild(
+        el('div', { className: 'alert-box warn' }, [
+          el('div', { className: 'alert-title', text: t('add.listingTitle') }),
+          el('div', { text: res.title ? `${res.title}` : (res.url || '') }),
+          el('div', { className: 'alert-hint', text: t('add.listingHint') }),
+        ])
+      );
+      return;
+    }
+
     if (res.kind === 'unknown') {
       const unknownActions = [];
       if (state.urlInput) {
@@ -198,9 +209,15 @@ export function mountAddView(container, { onNavigate } = {}) {
             btnVerifyUnknown.disabled = true;
             btnVerifyUnknown.textContent = t('add.verifyingBrowser');
             try {
-              await api.verifyBrowser(state.urlInput);
-              showToast({ type: 'ok', message: t('add.verifyBrowserDone') });
-              window.dispatchEvent(new CustomEvent('mangadl:resolve'));
+              const res = await api.verifyBrowser(state.urlInput);
+              showToast({
+                type: 'ok',
+                message: t('add.verifyBrowserDone', {
+                  count: res?.count ?? 0,
+                  domain: res?.domain || '',
+                }),
+              });
+              window.dispatchEvent(new CustomEvent('mangadl:resolve', { detail: { url: state.urlInput } }));
             } catch (err) {
               showToast({ type: 'err', message: err.message || t('common.error') });
               btnVerifyUnknown.disabled = false;

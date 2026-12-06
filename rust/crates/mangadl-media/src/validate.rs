@@ -132,10 +132,27 @@ pub fn check_disk_space(path: &Path, min_free_bytes: u64) -> Result<u64, AppErro
     Ok(free)
 }
 
+#[cfg(target_os = "windows")]
+fn win_long_path(p: &Path) -> PathBuf {
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = abs.to_string_lossy();
+    if s.len() >= 240 && !s.starts_with(r"\\?\") && !s.starts_with(r"\\") {
+        PathBuf::from(format!(r"\\?\{s}"))
+    } else {
+        abs
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn win_long_path(p: &Path) -> PathBuf {
+    p.to_path_buf()
+}
+
 pub fn write_bytes_atomic(dest_path: &Path, data: &[u8]) -> std::io::Result<PathBuf> {
-    let parent = dest_path.parent().unwrap_or_else(|| Path::new("."));
+    let target = win_long_path(dest_path);
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
-    let stem = dest_path
+    let stem = target
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("file");
@@ -152,14 +169,14 @@ pub fn write_bytes_atomic(dest_path: &Path, data: &[u8]) -> std::io::Result<Path
     let temp_path = tmp.into_temp_path();
     let mut last_err = None;
     for attempt in 0..5 {
-        match temp_path.persist(dest_path) {
+        match temp_path.persist(&target) {
             Ok(()) => return Ok(dest_path.to_path_buf()),
             Err(e) => {
                 if e.error.kind() == std::io::ErrorKind::PermissionDenied && attempt < 4 {
-                    let _ = std::fs::remove_file(dest_path);
+                    let _ = std::fs::remove_file(&target);
                     std::thread::sleep(std::time::Duration::from_millis(25));
                     // persist consumed TempPath on error! Wait: PersistError returns TempPath in e.path!
-                    return persist_retry(e.path, dest_path, attempt + 1);
+                    return persist_retry(e.path, &target, attempt + 1).map(|_| dest_path.to_path_buf());
                 }
                 last_err = Some(e.error);
                 break;
@@ -300,5 +317,17 @@ mod tests {
         let thumb_bytes = std::fs::read(&thumb).unwrap();
         assert_eq!(detect_image_ext(&thumb_bytes), Some("jpg"));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn write_bytes_atomic_handles_long_paths_over_260_chars() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let long_a = "a".repeat(120);
+        let long_b = "b".repeat(120);
+        let dest = dir.path().join(long_a).join(long_b).join("0001.jpg");
+        assert!(dest.to_string_lossy().len() > 260);
+        write_bytes_atomic(&dest, b"hello-long-path").unwrap();
+        let read_back = std::fs::read(win_long_path(&dest)).unwrap();
+        assert_eq!(read_back, b"hello-long-path");
     }
 }

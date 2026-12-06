@@ -69,14 +69,26 @@ export function mountQueueView(container, { onNavigate } = {}) {
     }
   }
 
+  function mergeJobLogs(activeLogs, liveLogs) {
+    const out = [];
+    const seen = new Set();
+    [...(Array.isArray(activeLogs) ? activeLogs : []), ...(Array.isArray(liveLogs) ? liveLogs : [])].forEach((entry) => {
+      const key = typeof entry === 'string'
+        ? entry
+        : `${entry.time || ''}|${entry.level || ''}|${entry.message || ''}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(entry);
+      }
+    });
+    return out;
+  }
+
   function renderDetailPanel(job, detail) {
     const active = detail && String(detail.id) === String(job.id) ? detail : job;
     const images = active.images || [];
     const failedImages = images.filter((img) => img.status === 'failed');
-    const logs = [
-      ...(Array.isArray(active.logs) ? active.logs : []),
-      ...(getState().jobLogs[String(job.id)] || []),
-    ];
+    const logs = mergeJobLogs(active.logs, getState().jobLogs[String(job.id)]);
 
     const seriesTitle = active.series_title || active.manga_title || '';
     const chapTitle = formatChapterLabel(active);
@@ -154,8 +166,14 @@ export function mountQueueView(container, { onNavigate } = {}) {
             btnVerifyQueue.disabled = true;
             btnVerifyQueue.textContent = t('add.verifyingBrowser');
             try {
-              await api.verifyBrowser(active.chapter_url);
-              showToast({ type: 'ok', message: t('add.verifyBrowserDone') });
+              const res = await api.verifyBrowser(active.chapter_url);
+              showToast({
+                type: 'ok',
+                message: t('add.verifyBrowserDone', {
+                  count: res?.count ?? 0,
+                  domain: res?.domain || '',
+                }),
+              });
               await api.retryJob(active.id);
               await syncJobs();
             } catch (err) {
@@ -213,6 +231,19 @@ export function mountQueueView(container, { onNavigate } = {}) {
     const logSection = el('div', {}, [
       el('div', { className: 'detail-section-title' }, [
         el('span', { text: t('queue.logsTitle') }),
+        el('button', {
+          type: 'button',
+          className: 'btn btn-ghost btn-sm',
+          text: 'Copy log',
+          onClick: async () => {
+            const box = detailRefs?.logWrap?.querySelector('.log-box');
+            const txt = box ? Array.from(box.children).map((n) => n.textContent).join('\n') : '';
+            if (txt && navigator.clipboard?.writeText) {
+              await navigator.clipboard.writeText(txt).catch(() => {});
+              showToast({ type: 'ok', message: 'Đã copy nhật ký.' });
+            }
+          },
+        }),
       ]),
       el('div', { className: 'log-box' }, logs.length > 0
         ? logs.map((entry) => {
@@ -296,10 +327,7 @@ export function mountQueueView(container, { onNavigate } = {}) {
 
     const images = active.images || [];
     const failedImages = images.filter((img) => img.status === 'failed');
-    const logs = [
-      ...(Array.isArray(active.logs) ? active.logs : []),
-      ...(getState().jobLogs[String(job.id)] || []),
-    ];
+    const logs = mergeJobLogs(active.logs, getState().jobLogs[String(job.id)]);
 
     detailRefs.thumbTitleEl.textContent = t('queue.thumbsTitle', {
       done: active.done_images || 0,
@@ -309,11 +337,15 @@ export function mountQueueView(container, { onNavigate } = {}) {
 
     const actionSig = `${active.status}|${active.mode}|${active.error_code || ''}|${active.error_message || ''}|${(active.done_images || 0) > 0}|${active.failed_images || 0}`;
     if (actionSig !== detailRefs.lastActionSig) {
-      // Rebuild only header chips/actions/error if status changed
+      detailRefs.lastActionSig = actionSig;
+      detailRefs.chipsWrap.innerHTML = '';
+      detailRefs.chipsWrap.appendChild(createStatusChip(active.status));
+      detailRefs.chipsWrap.appendChild(createModeChip(active.mode));
+
+      const savedRefs = detailRefs;
       const fresh = renderDetailPanel(job, detail);
-      detailRefs.chipsWrap.replaceWith(fresh.querySelector('.detail-header .toolbar-cluster'));
-      detailRefs.chipsWrap = detailRefs.panelEl.querySelector('.detail-header .toolbar-cluster');
-      // Refresh action buttons & error box cleanly without touching thumbGridEl
+      // Restore refs to the currently mounted panel so thumbGridEl is preserved intact.
+      detailRefs = savedRefs;
       detailRefs.actionsWrap.innerHTML = '';
       Array.from(fresh.querySelector('.detail-body > .toolbar-cluster')?.children || []).forEach((c) => {
         detailRefs.actionsWrap.appendChild(c);
@@ -459,9 +491,18 @@ export function mountQueueView(container, { onNavigate } = {}) {
     }
 
     const { workspaceEl, rowsWrap, summaryEl } = workspaceRefs;
-    rowsWrap.innerHTML = '';
+    const queueSig =
+      queueJobs
+        .map((j) => `${j.id}:${j.status}:${j.done_images}:${j.failed_images}:${j.total_images}:${j.error_code || ''}`)
+        .join('|') +
+      '|' +
+      String(state.selectedJobId ?? '');
 
-    queueJobs.forEach((job, idx) => {
+    if (workspaceRefs.lastQueueSig !== queueSig) {
+      workspaceRefs.lastQueueSig = queueSig;
+      rowsWrap.innerHTML = '';
+
+      queueJobs.forEach((job, idx) => {
       const isSelected = String(state.selectedJobId) === String(job.id);
       const seriesName = job.series_title || job.manga_title || 'Truyện';
       const chapName = formatChapterLabel(job);
@@ -575,7 +616,8 @@ export function mountQueueView(container, { onNavigate } = {}) {
       });
 
       rowsWrap.appendChild(row);
-    });
+      });
+    }
 
     const settings = state.settings || {};
     const runningCount = queueJobs.filter((j) => RUNNING_JOB_STATUSES.has(j.status)).length;

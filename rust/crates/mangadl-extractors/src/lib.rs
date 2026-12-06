@@ -1,4 +1,5 @@
 pub mod candidates;
+pub mod classifier;
 pub mod generic;
 pub mod http;
 pub mod mangadex;
@@ -12,6 +13,7 @@ use mangadl_core::rate_limit::AdaptiveHostLimiter;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use generic::GenericExtractor;
 pub use mangadex::MangaDexExtractor;
@@ -35,6 +37,11 @@ pub struct BrowserChapterResult {
 pub trait BrowserBackend: Send + Sync {
     async fn fetch_series_html(&self, url: &str) -> Result<(String, String), AppError>;
     async fn extract_chapter(&self, url: &str) -> Result<BrowserChapterResult, AppError>;
+    async fn download_image(&self, url: &str, _referer: Option<&str>) -> Result<Vec<u8>, AppError> {
+        let _ = url;
+        Err(AppError::new(ErrorCode::BrowserMissing)
+            .with_detail("Browser image download unavailable"))
+    }
 }
 
 /// Shared extraction context passed across extractors.
@@ -48,6 +55,7 @@ pub struct ExtractorContext {
     pub site_delay_min_ms: u64,
     pub site_delay_max_ms: u64,
     pub rolling_gallery: bool,
+    pub cancel_flag: Option<Arc<AtomicBool>>,
 }
 
 impl ExtractorContext {
@@ -61,7 +69,19 @@ impl ExtractorContext {
             site_delay_min_ms: 0,
             site_delay_max_ms: 0,
             rolling_gallery: false,
+            cancel_flag: None,
         }
+    }
+
+    pub fn with_cancel_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.cancel_flag = Some(flag);
+        self
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel_flag
+            .as_ref()
+            .is_some_and(|f| f.load(Ordering::Relaxed))
     }
 
     pub fn with_browser(mut self, browser: Arc<dyn BrowserBackend>) -> Self {
@@ -102,6 +122,77 @@ pub const CLOUDFLARE_MARKERS: &[&str] = &[
     "sorry, you have been blocked",
 ];
 
+pub fn is_crowdsec_or_ip_ban(html: &str) -> bool {
+    if html.is_empty() {
+        return false;
+    }
+    let lower = html.to_ascii_lowercase();
+    lower.contains("crowdsec") || lower.contains("you are unable to visit the website")
+}
+
+pub fn is_age_gate(html: &str) -> bool {
+    if html.is_empty() {
+        return false;
+    }
+    let lower = html.to_ascii_lowercase();
+    let age_phrase = lower.contains("are you 18")
+        || lower.contains("over 18")
+        || lower.contains("18 years")
+        || lower.contains("adult content")
+        || lower.contains("mature content")
+        || lower.contains("confirm your age");
+    let gate_action = lower.contains("i am 18")
+        || lower.contains("yes, i'm 18")
+        || lower.contains("enter site")
+        || lower.contains("continue to")
+        || lower.contains("age-gate")
+        || lower.contains("age_gate")
+        || lower.contains("agegate");
+    age_phrase && gate_action
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockOrGate {
+    CrowdSecBan,
+    CloudflareChallenge,
+    AgeGate,
+}
+
+pub fn detect_block_or_gate(html: &str, status_code: u16) -> Option<BlockOrGate> {
+    if is_crowdsec_or_ip_ban(html) {
+        return Some(BlockOrGate::CrowdSecBan);
+    }
+    if is_cloudflare_challenge(html, status_code) || status_code == 403 || status_code == 503 {
+        return Some(BlockOrGate::CloudflareChallenge);
+    }
+    if is_age_gate(html) {
+        return Some(BlockOrGate::AgeGate);
+    }
+    None
+}
+
+pub fn firewall_block_error(html: &str, status_code: u16, url: &str) -> AppError {
+    let domain = clean_site_name(url);
+    match detect_block_or_gate(html, status_code) {
+        Some(BlockOrGate::CrowdSecBan) => AppError::new(ErrorCode::Http403)
+            .with_message(format!(
+                "IP tạm thời bị tường lửa {domain} chặn (CrowdSec / Access Forbidden)."
+            ))
+            .with_hint("Tạm dừng, đổi IP/mạng hoặc chờ gỡ chặn trước khi thử lại.")
+            .with_http_status(403),
+        Some(BlockOrGate::AgeGate) => AppError::new(ErrorCode::Http403)
+            .with_message(format!("Trang {domain} đang chặn xác nhận tuổi (18+)."))
+            .with_hint("Mở trình duyệt xác minh để xác nhận 18+ và lưu cookies cho domain này.")
+            .with_http_status(403),
+        _ => AppError::new(ErrorCode::CloudflareChallenge)
+            .with_message(format!("Trang {domain} yêu cầu xác minh Cloudflare."))
+            .with_hint(
+                "Mở Cài đặt -> Cookies, thêm hoặc cập nhật cookies cho domain này rồi thử lại.",
+            )
+            .with_http_status(403),
+    }
+}
+
 pub fn is_cloudflare_challenge(html: &str, status_code: u16) -> bool {
     if html.is_empty() {
         return false;
@@ -109,6 +200,9 @@ pub fn is_cloudflare_challenge(html: &str, status_code: u16) -> bool {
     let lower = html.to_ascii_lowercase();
     if CLOUDFLARE_MARKERS.iter().any(|m| lower.contains(m)) {
         return true;
+    }
+    if is_crowdsec_or_ip_ban(html) {
+        return false;
     }
     if (status_code == 403 || status_code == 503)
         && (lower.contains("cloudflare") || lower.contains("cf-ray"))

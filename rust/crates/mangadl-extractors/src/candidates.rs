@@ -100,6 +100,7 @@ pub struct ImageCandidate {
     pub meta_text: String,
     pub ancestor_text: String,
     pub is_ad_link: bool,
+    pub is_nav_link: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -288,7 +289,8 @@ pub fn is_banner_aspect_ratio(width: Option<u32>, height: Option<u32>) -> bool {
     w >= 300 && h <= 220 && (w as f64) >= (h as f64) * 3.2
 }
 
-fn is_external_ad_link(tag: &ElementRef<'_>, base_url: &str) -> bool {
+/// Phân loại thẻ `<a href>` bọc quanh ảnh: `(is_external_ad, is_same_host_nav_card)`.
+fn classify_anchor_link(tag: &ElementRef<'_>, base_url: &str) -> (bool, bool) {
     let mut anchor: Option<ElementRef<'_>> = None;
     let mut cur = tag.parent();
     while let Some(node) = cur {
@@ -302,7 +304,7 @@ fn is_external_ad_link(tag: &ElementRef<'_>, base_url: &str) -> bool {
         cur = node.parent();
     }
     let Some(anchor_el) = anchor else {
-        return false;
+        return (false, false);
     };
     let href = anchor_el.value().attr("href").unwrap_or("").trim();
     if href.is_empty()
@@ -310,34 +312,38 @@ fn is_external_ad_link(tag: &ElementRef<'_>, base_url: &str) -> bool {
         || href.starts_with("javascript:")
         || href.starts_with("mailto:")
     {
-        return false;
+        return (false, false);
     }
     let Ok(base) = Url::parse(base_url) else {
-        return false;
+        return (false, false);
     };
     let Ok(parsed_href) = base.join(href) else {
-        return false;
+        return (false, false);
     };
     if parsed_href.scheme() != "http" && parsed_href.scheme() != "https" {
-        return false;
+        return (false, false);
     }
     let Some(href_host_raw) = parsed_href.host_str() else {
-        return false;
+        return (false, false);
     };
     if DIRECT_IMAGE_EXT_RE.is_match(parsed_href.path()) {
-        return false;
+        return (false, false);
     }
     let Some(base_host_raw) = base.host_str() else {
-        return false;
+        return (false, false);
     };
     let base_host_lc = base_host_raw.to_ascii_lowercase();
     let base_host = base_host_lc.strip_prefix("www.").unwrap_or(&base_host_lc);
     let href_host_lc = href_host_raw.to_ascii_lowercase();
     let href_host = href_host_lc.strip_prefix("www.").unwrap_or(&href_host_lc);
     if base_host.is_empty() || href_host.is_empty() {
-        return false;
+        return (false, false);
     }
-    href_host != base_host && !same_cdn_family(href_host, base_host)
+    if href_host != base_host && !same_cdn_family(href_host, base_host) {
+        return (true, false);
+    }
+    let same_page = parsed_href.path().trim_end_matches('/') == base.path().trim_end_matches('/');
+    (false, !same_page)
 }
 
 fn is_small_candidate(c: &ImageCandidate) -> bool {
@@ -485,6 +491,14 @@ fn normalize_candidate_url(raw_url: &str, base_url: &str) -> Option<String> {
     Some(full.into())
 }
 
+fn candidate_in_reader_region(c: &ImageCandidate) -> bool {
+    READER_HINT_RE.is_match(&c.ancestor_text)
+        || READER_HINT_RE.is_match(&c.parent_key)
+        || Url::parse(&c.url)
+            .ok()
+            .is_some_and(|u| READER_HINT_RE.is_match(&u.path().to_ascii_lowercase()))
+}
+
 fn score_cluster(items: &[ImageCandidate]) -> f64 {
     let count = items.len();
     if count == 0 {
@@ -502,6 +516,12 @@ fn score_cluster(items: &[ImageCandidate]) -> f64 {
 
     let count_f = count as f64;
     if (small_count as f64 / count_f) >= 0.5 || (neg_count as f64 / count_f) >= 0.5 {
+        return -999.0;
+    }
+
+    let has_reader_hint = items.iter().any(candidate_in_reader_region);
+    let nav_count = items.iter().filter(|c| c.is_nav_link).count();
+    if count >= 3 && !has_reader_hint && (nav_count as f64 / count_f) >= 0.8 {
         return -999.0;
     }
 
@@ -825,23 +845,63 @@ pub fn detect_paged_gallery(doc: &Html, current_url: &str) -> Option<PagedGaller
 
     let mut chosen: Option<(&SeqGroup, bool)> = overview.map(|g| (g, true));
 
-    // 2) Trang đọc: URL hiện tại chính là một phần tử của dãy.
+const PAGE_PREFIXES: &[&str] = &["p", "pg", "page", "pages", "trang", "img", "image"];
+
+fn is_valid_page_prefix(prefix: &str) -> bool {
+    if prefix.is_empty() {
+        return true;
+    }
+    let trimmed = prefix.trim_end_matches(&['-', '_'][..]).to_ascii_lowercase();
+    PAGE_PREFIXES.contains(&trimmed.as_str())
+}
+
+fn template_tail_prefix(path_tpl: &str) -> &str {
+    let last = path_tpl.rsplit('/').next().unwrap_or("");
+    last.split("{n}").next().unwrap_or("")
+}
+
+    // 2) Trang đọc: URL hiện tại chính là một phần tử của dãy (hỗ trợ cả trang 1 chỉ có link Next -> 2 kèm chỉ số "1 of N").
     let mut cur_n = 0usize;
+    let doc_page_text = doc
+        .root_element()
+        .text()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let has_paged_of_hint = PAGED_OF_RE.captures(&doc_page_text).is_some_and(|caps| {
+        matches!(
+            (caps[1].parse::<usize>(), caps[2].parse::<usize>()),
+            (Ok(c), Ok(t)) if c >= 1 && c <= t && (2..=2000).contains(&t)
+        )
+    });
     if chosen.is_none()
         && let Some((cpt, cqt, n)) = seq_template(&parsed)
         && (1..=2000).contains(&n)
+        && (!cqt.is_empty() || is_valid_page_prefix(template_tail_prefix(&cpt)))
         && let Some(g) = index.get(&(cpt, cqt)).map(|&i| &groups[i])
         && !g.bad
+        && (!g.paginator_like() || g.img_majority())
+        && (g.nums.len() >= 2 || (n == 1 && g.nums.contains(&2) && has_paged_of_hint))
+        && (g.img_majority()
+            || g.nums.contains(&1)
+            || g.nums.iter().any(|&k| k + 1 == n || k == n + 1))
     {
         cur_n = n;
         chosen = Some((g, false));
     }
 
-    // 3) Trang truyện ở URL khác (vd /series/x/ → /read/x/N/): chấp nhận khi đa số là thumbnail ảnh.
+    // 3) Trang truyện ở URL khác (vd /series/x/ → /read/x/N/): chấp nhận khi đa số là thumbnail ảnh và prefix trang hợp lệ.
     if chosen.is_none() {
         chosen = groups
             .iter()
-            .filter(|g| g.is_overview_shape() && g.img_majority())
+            .filter(|g| {
+                g.is_overview_shape()
+                    && g.img_majority()
+                    && (!g.query_tpl.is_empty()
+                        || is_valid_page_prefix(template_tail_prefix(&g.path_tpl)))
+            })
             .max_by_key(|g| rank(g))
             .map(|g| (g, true));
     }
@@ -868,16 +928,9 @@ pub fn detect_paged_gallery(doc: &Html, current_url: &str) -> Option<PagedGaller
         format!("{origin}{}{}", g.path_tpl, if trailing { "/" } else { "" })
     };
 
-    let page_text = doc
-        .root_element()
-        .text()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    // Tái sử dụng doc_page_text đã chuẩn hoá ở trên để tách tổng số trang.
     let mut indicated_total = 0usize;
-    if let Some(caps) = PAGED_OF_RE.captures(&page_text)
+    if let Some(caps) = PAGED_OF_RE.captures(&doc_page_text)
         && let (Ok(cur_v), Ok(tot_v)) = (caps[1].parse::<usize>(), caps[2].parse::<usize>())
         && cur_v >= 1
         && cur_v <= tot_v
@@ -886,7 +939,7 @@ pub fn detect_paged_gallery(doc: &Html, current_url: &str) -> Option<PagedGaller
         indicated_total = indicated_total.max(tot_v);
     }
     if is_overview
-        && let Some(caps) = TOTAL_PAGES_RE.captures(&page_text)
+        && let Some(caps) = TOTAL_PAGES_RE.captures(&doc_page_text)
         && let Ok(tot_v) = caps[1].parse::<usize>()
         && (2..=2000).contains(&tot_v)
     {
@@ -1009,23 +1062,22 @@ pub fn pick_gallery_page_image(
     if candidates.is_empty() {
         return None;
     }
-    let mut page_freq: HashMap<&str, usize> = HashMap::new();
+    let mut baseline_freq: HashMap<&str, usize> = HashMap::new();
     for sample in baseline_samples {
         let uniq: HashSet<&str> = sample.iter().map(String::as_str).collect();
         for u in uniq {
-            *page_freq.entry(u).or_insert(0) += 1;
+            *baseline_freq.entry(u).or_insert(0) += 1;
         }
-    }
-    let uniq_cur: HashSet<&str> = candidates.iter().map(String::as_str).collect();
-    for u in uniq_cur {
-        *page_freq.entry(u).or_insert(0) += 1;
     }
 
     let multi_page = !baseline_samples.is_empty();
     let unique_to_page: Vec<&String> = candidates
         .iter()
-        .filter(|u| !(multi_page && page_freq.get(u.as_str()).copied().unwrap_or(0) >= 2))
+        .filter(|u| !(multi_page && baseline_freq.get(u.as_str()).copied().unwrap_or(0) >= 1))
         .collect();
+    if multi_page && unique_to_page.is_empty() {
+        return None;
+    }
     let pool: Vec<&String> = if !unique_to_page.is_empty() {
         unique_to_page
     } else {
@@ -1044,7 +1096,82 @@ pub fn pick_gallery_page_image(
             }
         }
     }
+    // Khi không có số trang ở tên file, ưu tiên ảnh cùng cluster/thư mục với ảnh nội dung riêng (freq == 1) ở các trang mẫu trước.
+    if !baseline_samples.is_empty() {
+        let mut baseline_clusters: HashSet<ClusterKey> = HashSet::new();
+        let mut baseline_dirs: HashSet<(String, String)> = HashSet::new();
+        for sample in baseline_samples {
+            let unique_in_sample: Vec<&String> = sample
+                .iter()
+                .filter(|u| baseline_freq.get(u.as_str()).copied().unwrap_or(0) == 1)
+                .collect();
+            let picks: Vec<&String> = if !unique_in_sample.is_empty() {
+                unique_in_sample
+            } else if baseline_samples.len() == 1 {
+                sample.iter().take(1).collect()
+            } else {
+                Vec::new()
+            };
+            for u in picks {
+                let ck = cluster_key(u);
+                baseline_dirs.insert((ck.0.clone(), ck.1.clone()));
+                baseline_clusters.insert(ck);
+            }
+        }
+        if let Some(matched) = pool
+            .iter()
+            .find(|u| baseline_clusters.contains(&cluster_key(u)))
+        {
+            return Some((*matched).clone());
+        }
+        if let Some(matched) = pool.iter().find(|u| {
+            let ck = cluster_key(u);
+            baseline_dirs.contains(&(ck.0, ck.1))
+        }) {
+            return Some((*matched).clone());
+        }
+    }
     Some(pool[0].clone())
+}
+
+/// Trích tổng số trang được khai báo rõ trên HTML (`Page 1 of 24`, `24 pages`, `24 trang`).
+pub fn extract_declared_total_pages(doc: &Html) -> Option<usize> {
+    let text = doc
+        .root_element()
+        .text()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut best: Option<usize> = None;
+    if let Some(caps) = PAGED_OF_RE.captures(&text)
+        && let (Ok(c), Ok(t)) = (caps[1].parse::<usize>(), caps[2].parse::<usize>())
+        && c >= 1
+        && c <= t
+        && (2..=2000).contains(&t)
+    {
+        best = Some(t);
+    }
+    if let Some(caps) = TOTAL_PAGES_RE.captures(&text)
+        && let Ok(t) = caps[1].parse::<usize>()
+        && (2..=2000).contains(&t)
+    {
+        best = Some(best.map_or(t, |b| b.max(t)));
+    }
+    best
+}
+
+/// Kiểm tra nhanh trang có thanh phân trang danh mục (`/page/2/`, `?page=2`) hoặc lưới nhiều thẻ nav (`>= 3`).
+pub fn extract_nav_card_count(html: &str, base_url: &str) -> usize {
+    let Some((_, _, scored)) = extract_scored_clusters(html, base_url) else {
+        return 0;
+    };
+    scored
+        .into_iter()
+        .flat_map(|(_, _, items)| items)
+        .filter(|c| c.is_nav_link && !is_small_candidate(c) && !has_negative_signal(&c.meta_text, &c.url))
+        .count()
 }
 
 /// Extract distinct `host[:port]` entries in order of first appearance from observed image URLs.
@@ -1274,7 +1401,8 @@ fn extract_scored_clusters(
                              height: Option<u32>,
                              meta_text: String,
                              ancestor_text: String,
-                             is_ad_link: bool| {
+                             is_ad_link: bool,
+                             is_nav_link: bool| {
         let Some(norm) = normalize_candidate_url(raw_url, base_url) else {
             return;
         };
@@ -1292,6 +1420,7 @@ fn extract_scored_clusters(
             meta_text: meta,
             ancestor_text,
             is_ad_link,
+            is_nav_link,
         });
         order += 1;
     };
@@ -1307,6 +1436,7 @@ fn extract_scored_clusters(
                     continue;
                 }
                 if let Some(raw_url) = extract_url_from_tag(&tag) {
+                    let (is_ad, is_nav) = classify_anchor_link(&tag, base_url);
                     add_candidate(
                         &raw_url,
                         parent_signature(&tag),
@@ -1314,14 +1444,15 @@ fn extract_scored_clusters(
                         parse_int_attr(tag.value().attr("height")),
                         tag_meta_text(&tag, &raw_url),
                         ancestor_meta_text(&tag, 4),
-                        is_external_ad_link(&tag, base_url),
+                        is_ad,
+                        is_nav,
                     );
                 }
             }
             "noscript" => {
                 let p_sig = parent_signature(&tag);
                 let anc = ancestor_meta_text(&tag, 4);
-                let parent_is_ad = is_external_ad_link(&tag, base_url);
+                let (parent_is_ad, parent_is_nav) = classify_anchor_link(&tag, base_url);
                 // html5ever stores <noscript> contents as text node
                 let mut inner_imgs_found = false;
                 for inner_img in tag.select(&img_sel) {
@@ -1330,6 +1461,7 @@ fn extract_scored_clusters(
                         let meta = format!("{} {anc}", tag_meta_text(&inner_img, &raw_url))
                             .trim()
                             .to_string();
+                        let (img_ad, img_nav) = classify_anchor_link(&inner_img, base_url);
                         add_candidate(
                             &raw_url,
                             p_sig.clone(),
@@ -1337,7 +1469,8 @@ fn extract_scored_clusters(
                             parse_int_attr(inner_img.value().attr("height")),
                             meta,
                             anc.clone(),
-                            parent_is_ad || is_external_ad_link(&inner_img, base_url),
+                            parent_is_ad || img_ad,
+                            parent_is_nav || img_nav,
                         );
                     }
                 }
@@ -1355,6 +1488,7 @@ fn extract_scored_clusters(
                                 let meta = format!("{} {anc}", tag_meta_text(&inner_img, &raw_url))
                                     .trim()
                                     .to_string();
+                                let (img_ad, img_nav) = classify_anchor_link(&inner_img, base_url);
                                 add_candidate(
                                     &raw_url,
                                     p_sig.clone(),
@@ -1362,7 +1496,8 @@ fn extract_scored_clusters(
                                     parse_int_attr(inner_img.value().attr("height")),
                                     meta,
                                     anc.clone(),
-                                    parent_is_ad || is_external_ad_link(&inner_img, base_url),
+                                    parent_is_ad || img_ad,
+                                    parent_is_nav || img_nav,
                                 );
                             }
                         }
@@ -1372,6 +1507,7 @@ fn extract_scored_clusters(
             "picture" => {
                 let p_sig = parent_signature(&tag);
                 let anc = ancestor_meta_text(&tag, 4);
+                let (mut is_ad, mut is_nav) = classify_anchor_link(&tag, base_url);
                 let mut picked_url: Option<String> = None;
                 let mut width = None;
                 let mut height = None;
@@ -1389,6 +1525,9 @@ fn extract_scored_clusters(
                 if let Some(nested_img) = tag.select(&img_sel).next() {
                     width = parse_int_attr(nested_img.value().attr("width"));
                     height = parse_int_attr(nested_img.value().attr("height"));
+                    let (na, nn) = classify_anchor_link(&nested_img, base_url);
+                    is_ad = is_ad || na;
+                    is_nav = is_nav || nn;
                     if picked_url.is_none()
                         && let Some(u) = extract_url_from_tag(&nested_img)
                     {
@@ -1406,7 +1545,8 @@ fn extract_scored_clusters(
                         height,
                         meta_text,
                         anc,
-                        is_external_ad_link(&tag, base_url),
+                        is_ad,
+                        is_nav,
                     );
                 }
             }
@@ -1425,7 +1565,7 @@ fn extract_scored_clusters(
                         });
                     if let Some(raw_url) = raw {
                         let meta = raw_url.to_ascii_lowercase();
-                        add_candidate(&raw_url, "preload".to_string(), None, None, meta, String::new(), false);
+                        add_candidate(&raw_url, "preload".to_string(), None, None, meta, String::new(), false, false);
                     }
                 }
             }
@@ -1447,7 +1587,7 @@ fn extract_scored_clusters(
                     );
                     for u in found_urls {
                         let meta = u.to_ascii_lowercase();
-                        add_candidate(&u, pk.clone(), None, None, meta, String::new(), false);
+                        add_candidate(&u, pk.clone(), None, None, meta, String::new(), false, false);
                     }
                     continue;
                 }
@@ -1461,6 +1601,7 @@ fn extract_scored_clusters(
                         None,
                         u.to_ascii_lowercase(),
                         String::new(),
+                        false,
                         false,
                     );
                 }
@@ -1526,10 +1667,13 @@ pub fn extract_paged_gallery_candidates(html: &str, base_url: &str) -> Vec<Strin
     }
 
     kept_all.sort_by(|a, b| {
+        let reader_a = candidate_in_reader_region(&a.1) && !a.1.is_nav_link;
+        let reader_b = candidate_in_reader_region(&b.1) && !b.1.is_nav_link;
         let area_a = a.1.width.unwrap_or(0) as u64 * a.1.height.unwrap_or(0) as u64;
         let area_b = b.1.width.unwrap_or(0) as u64 * b.1.height.unwrap_or(0) as u64;
-        area_b
-            .cmp(&area_a)
+        reader_b
+            .cmp(&reader_a)
+            .then_with(|| area_b.cmp(&area_a))
             .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
             .then_with(|| a.1.dom_order.cmp(&b.1.dom_order))
     });

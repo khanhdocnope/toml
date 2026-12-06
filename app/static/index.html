@@ -7,17 +7,7 @@
   <link rel="stylesheet" href="/static/css/app.css">
   <link rel="stylesheet" href="/static/css/skin.css">
   <link rel="icon" type="image/png" href="/static/img/app-icon.png">
-  <script>
-    (function () {
-      try {
-        var t = localStorage.getItem('mangadl_theme') || 'system';
-        var eff = (t === 'light' || t === 'dark')
-          ? t
-          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
-        document.documentElement.setAttribute('data-theme', eff);
-      } catch (e) {}
-    })();
-  </script>
+  <script src="/static/js/theme-init.js"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -85,7 +75,7 @@
     <div class="app-body">
       <!-- Narrow Left Sidebar -->
       <nav class="sidebar" aria-label="Điều hướng chính">
-        <button type="button" class="nav-item active" data-view="add">
+        <button type="button" class="nav-item active" data-view="add" aria-current="page">
           <span class="nav-item-label">
             <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
               <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/>

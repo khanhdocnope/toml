@@ -13,12 +13,16 @@ use mangadl_core::errors::AppError;
 use mangadl_core::{APP_VERSION, AppPaths, resolve_safe_under, validate_target_url};
 use mangadl_db::Database;
 use mangadl_downloader::DownloaderService;
+use mangadl_extractors::BrowserBackend;
 use mangadl_library::{LibraryError, LibraryService, save_cover_from_source};
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::path::{Path as StdPath, PathBuf};
+use std::sync::Arc;
 use tokio_util::io::ReaderStream;
+
+use crate::webview_host::WebViewBridge;
 
 #[derive(RustEmbed)]
 #[folder = "../../app/static"]
@@ -31,6 +35,8 @@ pub struct Wave1State {
     pub cookies: CookieStore,
     pub browser_pool: CdpPool,
     pub downloader: DownloaderService,
+    pub webview_bridge: Option<Arc<WebViewBridge>>,
+    pub browser_backend: Option<Arc<dyn BrowserBackend>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -141,6 +147,8 @@ pub fn router() -> Router<Wave1State> {
         .route("/api/downloads/{*file_path}", get(serve_download_file))
 }
 
+const APP_CSP: &str = "default-src 'self'; img-src 'self' data: blob: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:*";
+
 async fn serve_index() -> Response {
     match StaticAssets::get("index.html") {
         Some(asset) => (
@@ -148,6 +156,10 @@ async fn serve_index() -> Response {
             [
                 (header::CONTENT_TYPE, "text/html; charset=utf-8"),
                 (header::ACCEPT_RANGES, "bytes"),
+                (header::CONTENT_SECURITY_POLICY, APP_CSP),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::REFERRER_POLICY, "no-referrer"),
+                (header::X_FRAME_OPTIONS, "SAMEORIGIN"),
             ],
             asset.data.into_owned(),
         )
@@ -171,28 +183,50 @@ async fn serve_static(Path(path): Path<String>) -> Response {
                 .first_or_octet_stream()
                 .essence_str()
                 .to_string();
-            (
-                StatusCode::OK,
-                [
-                    (header::CONTENT_TYPE, mime.as_str()),
-                    (header::ACCEPT_RANGES, "bytes"),
-                ],
-                asset.data.into_owned(),
-            )
-                .into_response()
+            if mime.starts_with("text/html") {
+                (
+                    StatusCode::OK,
+                    [
+                        (header::CONTENT_TYPE, mime.as_str()),
+                        (header::ACCEPT_RANGES, "bytes"),
+                        (header::CONTENT_SECURITY_POLICY, APP_CSP),
+                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                        (header::REFERRER_POLICY, "no-referrer"),
+                        (header::X_FRAME_OPTIONS, "SAMEORIGIN"),
+                    ],
+                    asset.data.into_owned(),
+                )
+                    .into_response()
+            } else {
+                (
+                    StatusCode::OK,
+                    [
+                        (header::CONTENT_TYPE, mime.as_str()),
+                        (header::ACCEPT_RANGES, "bytes"),
+                    ],
+                    asset.data.into_owned(),
+                )
+                    .into_response()
+            }
         }
         None => json_detail(StatusCode::NOT_FOUND, "Not found"),
     }
 }
 
-async fn get_health() -> Json<Value> {
-    let installed = tokio::task::spawn_blocking(is_chromium_installed)
-        .await
-        .unwrap_or_else(|_| detect_chromium_installed());
+async fn get_health(State(state): State<Wave1State>) -> Json<Value> {
+    let embedded = state.webview_bridge.is_some();
+    let installed = if embedded {
+        true
+    } else {
+        tokio::task::spawn_blocking(is_chromium_installed)
+            .await
+            .unwrap_or_else(|_| detect_chromium_installed())
+    };
     Json(json!({
         "ok": true,
         "version": APP_VERSION,
         "playwright_installed": installed,
+        "embedded_webview": embedded,
     }))
 }
 
@@ -642,6 +676,8 @@ mod tests {
             cookies,
             browser_pool: pool,
             downloader,
+            webview_bridge: None,
+            browser_backend: None,
         };
 
         let app = router().with_state(state);

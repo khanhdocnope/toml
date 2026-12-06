@@ -65,5 +65,27 @@ pub fn make_state(
         cookies,
         browser_pool,
         downloader,
+        webview_bridge: None,
+        browser_backend: None,
+    }
+}
+
+pub fn make_state_with_webview(
+    paths: mangadl_core::AppPaths,
+    db: mangadl_db::Database,
+    cookies: mangadl_cookies::CookieStore,
+    browser_pool: mangadl_browser::CdpPool,
+    downloader: mangadl_downloader::DownloaderService,
+    webview_bridge: Option<std::sync::Arc<crate::webview_host::WebViewBridge>>,
+    browser_backend: Option<std::sync::Arc<dyn mangadl_extractors::BrowserBackend>>,
+) -> Wave1State {
+    Wave1State {
+        paths,
+        db,
+        cookies,
+        browser_pool,
+        downloader,
+        webview_bridge,
+        browser_backend,
     }
 }

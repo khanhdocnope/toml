@@ -506,9 +506,28 @@ export function mountHistoryView(container, { onNavigate } = {}) {
     document.querySelectorAll('.row-menu-dropdown').forEach((d) => d.classList.add('hidden'));
   });
 
+  let lastHistorySig = null;
+
+  function computeHistorySig(state) {
+    const hist = Array.isArray(state.history) ? state.history : [];
+    const jobs = Array.isArray(state.jobs) ? state.jobs : [];
+    const hSig = hist.map((h) => `${h.id}:${h.status || ''}:${h.title || ''}`).join('|');
+    const jSig = jobs.map((j) => `${j.id}:${j.status}:${j.done_images}:${j.failed_images}`).join('|');
+    return `${state.historyLoaded ? 1 : 0}|${hSig}|${jSig}`;
+  }
+
   if (!getState().libraryLoaded) {
     refreshAll();
   }
+  lastHistorySig = computeHistorySig(getState());
   render();
-  return { update: render };
+  return {
+    update: (state) => {
+      const nextSig = computeHistorySig(state);
+      if (nextSig !== lastHistorySig) {
+        lastHistorySig = nextSig;
+        render();
+      }
+    },
+  };
 }

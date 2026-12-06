@@ -1,14 +1,16 @@
 use crate::candidates::{
     CandidatesResult, ImagePattern, PagedGalleryInfo, collect_observed_cdn_hosts,
     derive_gallery_image_urls, derive_numeric_pattern, detect_paged_gallery,
-    extract_embedded_image_list, extract_gallery_thumbnail_extensions, extract_image_candidates,
-    extract_paged_gallery_candidates, filter_repeated_warning_images, find_start_reading_link,
-    pick_gallery_page_image, rewrite_url_host,
+    extract_embedded_image_list, extract_gallery_thumbnail_extensions,
+    extract_paged_gallery_candidates, filter_repeated_warning_images, pick_gallery_page_image,
+    rewrite_url_host,
 };
+use crate::classifier::{PageClassification, PageKind, classify_page};
 use crate::http::{build_http_client, header_map_from_pairs, map_status_error};
 use crate::{
-    ExtractorContext, build_cookie_header_for_url, clean_site_name, get_domain_user_agent,
-    is_cloudflare_challenge,
+    BlockOrGate, ExtractorContext, build_cookie_header_for_url, clean_site_name,
+    detect_block_or_gate, firewall_block_error, get_domain_user_agent, is_cloudflare_challenge,
+    is_crowdsec_or_ip_ban,
 };
 use futures_util::future::join_all;
 use mangadl_core::DEFAULT_USER_AGENT;
@@ -26,8 +28,8 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 use url::Url;
 
-static CHAPTER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[^a-z0-9])(?:ch(?:ap(?:ter)?)?|chuong|chương|tập|tap|ep(?:isode)?|c\.?)[\s\-_.:/]*(\d+(?:[.\-]\d+)?)")
+pub(crate) static CHAPTER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[^a-z0-9])(?:ch(?:ap(?:ter)?)?|chuong|chương|tập|tap|ep(?:isode)?|c\.)[\s\-_.:/]*(\d+(?:[.\-]\d+)?)")
         .expect("chapter regex")
 });
 
@@ -391,53 +393,29 @@ impl GenericExtractor {
         self.extract_chapters_with_scope(doc, final_url).0
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn classify_kind(
+    fn inspect_html_classification(
         &self,
-        pages: &[String],
-        confidence: f64,
-        chapters: &[ChapterInfo],
-        url: &str,
-        in_chapter_container: bool,
+        html: &str,
+        final_url: &str,
         kind_hint: Option<&str>,
-        has_gallery_info: bool,
-    ) -> String {
-        let hint = kind_hint.unwrap_or("").trim().to_ascii_lowercase();
-        if hint == "series" {
-            return if chapters.is_empty() {
-                "unknown".to_string()
-            } else {
-                "series".to_string()
-            };
-        }
-        if hint == "chapter" {
-            if has_gallery_info || (!pages.is_empty() && confidence >= 0.25) {
-                return "chapter".to_string();
-            }
-            return "unknown".to_string();
-        }
-
-        let path = Url::parse(url).map(|u| u.path().to_string()).unwrap_or_default();
+    ) -> (PageClassification, bool) {
+        let doc = Html::parse_document(html);
+        let (chapters, in_chapter_container) = self.extract_chapters_with_scope(&doc, final_url);
+        let path = Url::parse(final_url)
+            .map(|u| u.path().to_string())
+            .unwrap_or_default();
         let url_looks_like_chapter = CHAPTER_REGEX.is_match(&path);
-        let has_series_list =
-            chapters.len() >= 3 || (!chapters.is_empty() && in_chapter_container);
-
-        if !url_looks_like_chapter
-            && has_series_list
-            && (pages.len() < 5 || confidence < 0.5)
-        {
-            return "series".to_string();
-        }
-        if pages.len() >= 3
-            && confidence >= 0.5
-            && (chapters.len() < 3 || url_looks_like_chapter || pages.len() >= chapters.len())
-        {
-            return "chapter".to_string();
-        }
-        if has_series_list && (pages.len() < 3 || confidence < 0.5 || !url_looks_like_chapter) {
-            return "series".to_string();
-        }
-        "unknown".to_string()
+        let is_empty_shell = Self::is_empty_js_shell(html, &doc);
+        let cls = classify_page(
+            &doc,
+            html,
+            final_url,
+            chapters,
+            in_chapter_container,
+            url_looks_like_chapter,
+            kind_hint,
+        );
+        (cls, is_empty_shell)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -664,7 +642,7 @@ impl GenericExtractor {
         }
     }
 
-    async fn fetch_gallery_pages_http(
+    pub async fn fetch_gallery_pages_http(
         &self,
         page_urls: &[String],
         referer: &str,
@@ -865,14 +843,20 @@ impl GenericExtractor {
                 };
             }
 
-            // (3) Chế độ cuốn chiếu: không fetch trước trang 3..N; trả plan để downloader chạy cuốn chiếu.
+            // (3) Chế độ cuốn chiếu: chỉ bật khi trang 1..2 thật sự có ảnh khác nhau; ngược lại cắt sớm tránh spam 404/ảnh trùng.
             if ctx.rolling_gallery {
+                if samples_0_1[0].is_empty() && samples_0_1[1].is_empty() {
+                    return GalleryFetchResult::default();
+                }
                 let mut initial_pages = Vec::new();
-                if let Some(u1) = pick_gallery_page_image(1, &samples_0_1[0], &samples_0_1) {
+                if let Some(u1) = pick_gallery_page_image(1, &samples_0_1[0], &samples_0_1[1..]) {
                     initial_pages.push(u1);
-                    if let Some(u2) = pick_gallery_page_image(2, &samples_0_1[1], &samples_0_1) {
+                    if let Some(u2) = pick_gallery_page_image(2, &samples_0_1[1], &samples_0_1[..1]) {
                         initial_pages.push(u2);
                     }
+                }
+                if initial_pages.len() == 2 && initial_pages[0] == initial_pages[1] {
+                    return GalleryFetchResult::default();
                 }
                 let cdn_hosts = collect_observed_cdn_hosts(&initial_pages);
                 return GalleryFetchResult {
@@ -883,6 +867,9 @@ impl GenericExtractor {
                     resolved_page_samples: samples_0_1,
                     failed: false,
                 };
+            }
+            if samples_0_1[0].is_empty() && samples_0_1[1].is_empty() {
+                return GalleryFetchResult::default();
             }
 
             let rest_futs: Vec<_> = page_urls
@@ -944,10 +931,22 @@ impl GenericExtractor {
             .with_detail(format!("Không thể tải trang đọc {page_url}"));
 
         for retry in 0..3 {
+            if ctx.is_cancelled() {
+                return Err(AppError::new(ErrorCode::Cancelled)
+                    .with_detail("Đã ngắt sớm chế độ cuốn chiếu."));
+            }
             if let Some(d) = site_jitter_sleep_dur(ctx) {
                 tokio::time::sleep(d).await;
             }
+            if ctx.is_cancelled() {
+                return Err(AppError::new(ErrorCode::Cancelled)
+                    .with_detail("Đã ngắt sớm chế độ cuốn chiếu."));
+            }
             let _permit = ctx.host_limiter.acquire(&site_host, site_limit).await;
+            if ctx.is_cancelled() {
+                return Err(AppError::new(ErrorCode::Cancelled)
+                    .with_detail("Đã ngắt sớm chế độ cuốn chiếu."));
+            }
             let resp = match client.get(page_url).headers(headers.clone()).send().await {
                 Ok(r) => r,
                 Err(e) => {
@@ -973,14 +972,26 @@ impl GenericExtractor {
                 }
                 return Err(last_err);
             }
+            if status == 403 && is_crowdsec_or_ip_ban(&text) {
+                return Err(firewall_block_error(&text, status, page_url));
+            }
             if status == 403 || status == 503 || is_cloudflare_challenge(&text, status) {
-                return Err(if is_cloudflare_challenge(&text, status) {
-                    AppError::new(ErrorCode::CloudflareChallenge)
-                        .with_message(format!("Trang {site_host} yêu cầu xác minh Cloudflare."))
-                        .with_http_status(403)
-                } else {
-                    map_status_error(status, page_url)
-                });
+                if let Some(browser) = &ctx.browser
+                    && !ctx.is_cancelled()
+                {
+                    let (b_html, b_url) = browser.fetch_series_html(page_url).await?;
+                    if detect_block_or_gate(&b_html, 200).is_some() {
+                        return Err(firewall_block_error(&b_html, 403, page_url));
+                    }
+                    ctx.host_limiter.report_success(&site_host);
+                    let cands = extract_paged_gallery_candidates(&b_html, &b_url);
+                    if let Some(picked) = pick_gallery_page_image(page_idx, &cands, baseline_samples) {
+                        return Ok((picked, cands));
+                    }
+                    return Err(AppError::new(ErrorCode::NoImages)
+                        .with_detail(format!("Không tìm thấy ảnh trên trang {page_url}")));
+                }
+                return Err(firewall_block_error(&text, status, page_url));
             }
             if status != 200 {
                 return Err(map_status_error(status, page_url));
@@ -990,6 +1001,18 @@ impl GenericExtractor {
             let cands = extract_paged_gallery_candidates(&text, &final_u);
             if let Some(picked) = pick_gallery_page_image(page_idx, &cands, baseline_samples) {
                 return Ok((picked, cands));
+            }
+            if let Some(browser) = &ctx.browser
+                && !ctx.is_cancelled()
+            {
+                let (b_html, b_url) = browser.fetch_series_html(page_url).await?;
+                if detect_block_or_gate(&b_html, 200).is_some() {
+                    return Err(firewall_block_error(&b_html, 403, page_url));
+                }
+                let bcands = extract_paged_gallery_candidates(&b_html, &b_url);
+                if let Some(picked) = pick_gallery_page_image(page_idx, &bcands, baseline_samples) {
+                    return Ok((picked, bcands));
+                }
             }
             return Err(AppError::new(ErrorCode::NoImages)
                 .with_detail(format!("Không tìm thấy ảnh trên trang {page_url}")));
@@ -1020,7 +1043,10 @@ impl GenericExtractor {
         };
 
         let (status, html, final_url) = self.http_get(url, ctx).await?;
-        let cf_blocked = status == 403 || status == 503 || is_cloudflare_challenge(&html, status);
+        let block = detect_block_or_gate(&html, status);
+        if block == Some(BlockOrGate::CrowdSecBan) {
+            return Err(firewall_block_error(&html, status, url));
+        }
 
         let mut cand_res = CandidatesResult {
             pages: Vec::new(),
@@ -1030,50 +1056,41 @@ impl GenericExtractor {
         };
         let mut chapters = Vec::new();
         let mut kind = "unknown".to_string();
+        let mut cf_blocked = block.is_some();
         let need_browser;
 
-        if !cf_blocked {
-            let (gallery_opt, extracted_chapters, in_chapter_container, start_link, is_empty_shell) = {
-                let doc = Html::parse_document(&html);
-                let gallery_opt = if hint != "series" {
-                    detect_paged_gallery(&doc, &final_url)
-                } else {
-                    None
-                };
-                let (extracted_chapters, in_chapter_container) =
-                    self.extract_chapters_with_scope(&doc, &final_url);
-                let start_link = if hint != "series" && extracted_chapters.is_empty() {
-                    find_start_reading_link(&doc, &final_url)
-                } else {
-                    None
-                };
-                let is_empty_shell = Self::is_empty_js_shell(&html, &doc);
-                (
-                    gallery_opt,
-                    extracted_chapters,
-                    in_chapter_container,
-                    start_link,
-                    is_empty_shell,
-                )
-            };
-
-            if let Some(gallery_info) = gallery_opt {
+        if block.is_none() {
+            let (mut cls, is_empty_shell) =
+                self.inspect_html_classification(&html, &final_url, Some(hint));
+            if let PageKind::ReaderPaged { gallery } = cls.kind {
                 return Ok(self.parse_metadata_fields(
                     &html,
                     &final_url,
                     &[],
                     0.9,
                     "paged",
-                    Some(&gallery_info),
+                    Some(&gallery),
                     Vec::new(),
                     "chapter",
                     None,
                 ));
             }
-            cand_res = extract_image_candidates(&html, &final_url);
-            chapters = extracted_chapters;
+            if matches!(cls.kind, PageKind::Listing) {
+                return Ok(self.parse_metadata_fields(
+                    &html,
+                    &final_url,
+                    &[],
+                    0.0,
+                    "unknown",
+                    None,
+                    Vec::new(),
+                    "listing",
+                    None,
+                ));
+            }
+
             // Trang truyện chỉ có nút "Read Now": đi theo 1 bước tới trang đọc đầu rồi nhận diện gallery.
-            if let Some(start) = start_link
+            if let Some(start) = cls.start_reading_url.take()
                 && let Ok((st, start_html, start_final)) = self.http_get(&start, ctx).await
                 && st == 200
             {
@@ -1094,21 +1111,20 @@ impl GenericExtractor {
                         None,
                     );
                     if let Some(ch) = meta.chapters.first_mut() {
-                        ch.url = start_final.clone();
+                        ch.url = start_final;
                     }
                     return Ok(meta);
                 }
             }
-            kind = self.classify_kind(
-                &cand_res.pages,
-                cand_res.confidence,
-                &chapters,
-                &final_url,
-                in_chapter_container,
-                Some(hint),
-                false,
-            );
-            if kind == "chapter" || kind == "series" {
+
+            cand_res = cls.candidates;
+            chapters = cls.chapters;
+            kind = cls.kind.as_str().to_string();
+            let suspicious_single = cand_res.pages.len() <= 2
+                && (cls.declared_total_pages.is_some_and(|t| t >= 3)
+                    || (!chapters.is_empty() && kind != "series"));
+
+            if !suspicious_single && (kind == "chapter" || kind == "series") {
                 return Ok(self.parse_metadata_fields(
                     &html,
                     &final_url,
@@ -1121,8 +1137,10 @@ impl GenericExtractor {
                     None,
                 ));
             }
-            need_browser = is_empty_shell || kind == "unknown";
+            need_browser = is_empty_shell || kind == "unknown" || suspicious_single;
         } else {
+            // Age-gate có thể vượt qua nếu trang có ảnh bình thường? Không — ép mở browser để lấy HTML sau gate/CF.
+            cf_blocked = true;
             need_browser = true;
         }
 
@@ -1175,47 +1193,49 @@ impl GenericExtractor {
 
                 match browser.fetch_series_html(url).await {
                     Ok((pw_html, pw_url)) => {
-                        let parsed_pw = {
-                            let pw_doc = Html::parse_document(&pw_html);
-                            if hint != "series"
-                                && let Some(pw_gallery) = detect_paged_gallery(&pw_doc, &pw_url)
-                            {
-                                Ok(pw_gallery)
-                            } else {
-                                let pw_cand = extract_image_candidates(&pw_html, &pw_url);
-                                let (pw_chapters, pw_in_container) =
-                                    self.extract_chapters_with_scope(&pw_doc, &pw_url);
-                                let pw_kind = self.classify_kind(
-                                    &pw_cand.pages,
-                                    pw_cand.confidence,
-                                    &pw_chapters,
+                        if detect_block_or_gate(&pw_html, 200).is_some() {
+                            let target = if pw_url.is_empty() { url } else { &pw_url };
+                            return Err(firewall_block_error(&pw_html, 403, target));
+                        }
+                        let (pw_cls, _) = self.inspect_html_classification(&pw_html, &pw_url, Some(hint));
+                        match pw_cls.kind {
+                            PageKind::Listing => {
+                                return Ok(self.parse_metadata_fields(
+                                    &pw_html,
                                     &pw_url,
-                                    pw_in_container,
-                                    Some(hint),
-                                    false,
-                                );
-                                Err((pw_cand, pw_chapters, pw_kind))
+                                    &[],
+                                    0.0,
+                                    "unknown",
+                                    None,
+                                    Vec::new(),
+                                    "listing",
+                                    None,
+                                ));
                             }
-                        };
-                        match parsed_pw {
-                            Ok(pw_gallery) => {
+                            PageKind::ReaderPaged { gallery } => {
                                 return Ok(self.parse_metadata_fields(
                                     &pw_html,
                                     &pw_url,
                                     &[],
                                     0.9,
                                     "paged",
-                                    Some(&pw_gallery),
+                                    Some(&gallery),
                                     Vec::new(),
                                     "chapter",
                                     None,
                                 ));
                             }
-                            Err((mut pw_cand, pw_chapters, mut pw_kind)) => {
+                            other_kind => {
+                                let mut pw_cand = pw_cls.candidates;
+                                let pw_chapters = pw_cls.chapters;
+                                let mut pw_kind = other_kind.as_str().to_string();
                                 let mut final_pw_url = pw_url.clone();
                                 let mut largest_img = String::new();
-                                if pw_kind == "unknown"
-                                    && hint != "series"
+                                let need_dom_chap = (pw_kind == "unknown"
+                                    || (pw_cand.pages.len() <= 2
+                                        && pw_cls.declared_total_pages.is_some_and(|t| t >= 3)))
+                                    && hint != "series";
+                                if need_dom_chap
                                     && let Ok(chap_res) = browser.extract_chapter(url).await
                                     && chap_res.pages.len() >= 3
                                 {
@@ -1275,13 +1295,7 @@ impl GenericExtractor {
                     }
                 }
             } else if cf_blocked {
-                let domain = clean_site_name(url);
-                return Err(AppError::new(ErrorCode::CloudflareChallenge)
-                    .with_message(format!("Trang {domain} yêu cầu xác minh Cloudflare."))
-                    .with_hint(
-                        "Mở Cài đặt -> Cookies, thêm hoặc cập nhật cookies cho domain này rồi thử lại.",
-                    )
-                    .with_http_status(403));
+                return Err(firewall_block_error(&html, status, url));
             }
         }
 
@@ -1304,7 +1318,11 @@ impl GenericExtractor {
         ctx: &ExtractorContext,
     ) -> Result<ChapterPages, AppError> {
         let (status, html, mut final_url) = self.http_get(chapter_url_or_id, ctx).await?;
-        let cf_blocked = status == 403 || status == 503 || is_cloudflare_challenge(&html, status);
+        let block = detect_block_or_gate(&html, status);
+        if block == Some(BlockOrGate::CrowdSecBan) {
+            return Err(firewall_block_error(&html, status, chapter_url_or_id));
+        }
+        let cf_blocked = block.is_some();
 
         let mut cand_res = CandidatesResult {
             pages: Vec::new(),
@@ -1319,65 +1337,92 @@ impl GenericExtractor {
         let mut mode = "http".to_string();
         let mut doc_title = None;
         let mut empty_js = false;
+        let mut declared_total_pages = None;
 
         if !cf_blocked {
-            let parsed_gallery = {
+            let (cls, exts_opt, empty_shell, title_opt) = {
                 let doc = Html::parse_document(&html);
                 let title_sel = Selector::parse("title").unwrap();
-                doc_title = doc
+                let t = doc
                     .select(&title_sel)
                     .next()
                     .map(|t| t.text().collect::<String>())
                     .filter(|s| !s.trim().is_empty());
-                empty_js = Self::is_empty_js_shell(&html, &doc);
-
-                detect_paged_gallery(&doc, &final_url).map(|gi| {
-                    let exts = if gi.is_overview {
-                        Some(extract_gallery_thumbnail_extensions(&doc, &gi.gallery_url))
-                    } else {
-                        None
-                    };
-                    (gi, exts)
-                })
+                let empty = Self::is_empty_js_shell(&html, &doc);
+                let (chapters, in_ch) = self.extract_chapters_with_scope(&doc, &final_url);
+                let path = Url::parse(&final_url)
+                    .map(|u| u.path().to_string())
+                    .unwrap_or_default();
+                let cls = classify_page(
+                    &doc,
+                    &html,
+                    &final_url,
+                    chapters,
+                    in_ch,
+                    CHAPTER_REGEX.is_match(&path),
+                    None,
+                );
+                let exts = match &cls.kind {
+                    PageKind::ReaderPaged { gallery } if gallery.is_overview => {
+                        Some(extract_gallery_thumbnail_extensions(&doc, &gallery.gallery_url))
+                    }
+                    _ => None,
+                };
+                (cls, exts, empty, t)
             };
+            doc_title = title_opt;
+            empty_js = empty_shell;
+            declared_total_pages = cls.declared_total_pages;
 
-            if let Some((gallery_info, initial_ext_map)) = parsed_gallery {
-                let g_res = self
-                    .fetch_gallery_pages_http(
-                        &gallery_info.page_urls,
-                        &final_url,
-                        Some(&gallery_info.gallery_url),
-                        initial_ext_map,
-                        ctx,
-                    )
-                    .await;
-                if !g_res.failed {
-                    cand_res = CandidatesResult {
-                        candidate_count: if g_res.rolling_page_urls.is_empty() {
-                            g_res.pages.len()
-                        } else {
-                            g_res.rolling_page_urls.len()
-                        },
-                        pages: g_res.pages,
-                        confidence: 0.9,
-                        reading_mode: "paged".to_string(),
-                    };
-                    derived_gallery = g_res.derived_gallery;
-                    cdn_hosts = g_res.cdn_hosts;
-                    rolling_page_urls = g_res.rolling_page_urls;
-                    resolved_page_samples = g_res.resolved_page_samples;
-                } else {
-                    cand_res.reading_mode = "paged".to_string();
+            match cls.kind {
+                PageKind::Listing => {
+                    return Err(AppError::new(ErrorCode::NoImages)
+                        .with_message("Đây là trang danh mục/tag, không phải trang chapter để tải.")
+                        .with_hint("Hãy mở một truyện cụ thể trên trang rồi dán link đó vào đây.")
+                        .with_http_status(422));
                 }
-            } else {
-                cand_res = extract_image_candidates(&html, &final_url);
-                cdn_hosts = collect_observed_cdn_hosts(&cand_res.pages);
+                PageKind::ReaderPaged { gallery } => {
+                    let g_res = self
+                        .fetch_gallery_pages_http(
+                            &gallery.page_urls,
+                            &final_url,
+                            Some(&gallery.gallery_url),
+                            exts_opt,
+                            ctx,
+                        )
+                        .await;
+                    if !g_res.failed {
+                        cand_res = CandidatesResult {
+                            candidate_count: if g_res.rolling_page_urls.is_empty() {
+                                g_res.pages.len()
+                            } else {
+                                g_res.rolling_page_urls.len()
+                            },
+                            pages: g_res.pages,
+                            confidence: 0.9,
+                            reading_mode: "paged".to_string(),
+                        };
+                        derived_gallery = g_res.derived_gallery;
+                        cdn_hosts = g_res.cdn_hosts;
+                        rolling_page_urls = g_res.rolling_page_urls;
+                        resolved_page_samples = g_res.resolved_page_samples;
+                    } else {
+                        cand_res.reading_mode = "paged".to_string();
+                    }
+                }
+                _ => {
+                    cand_res = cls.candidates;
+                    cdn_hosts = collect_observed_cdn_hosts(&cand_res.pages);
+                }
             }
         }
 
         let have_rolling = !rolling_page_urls.is_empty();
+        let suspicious_single =
+            !have_rolling && cand_res.pages.len() <= 2 && declared_total_pages.is_some_and(|t| t >= 3);
         let need_browser = cf_blocked
             || empty_js
+            || suspicious_single
             || (!have_rolling && (cand_res.pages.len() < 3 || cand_res.confidence < 0.5));
         let mut pw_title = None;
 
@@ -1410,13 +1455,7 @@ impl GenericExtractor {
                     }
                 }
             } else if cf_blocked && cand_res.pages.is_empty() {
-                let domain = clean_site_name(chapter_url_or_id);
-                return Err(AppError::new(ErrorCode::CloudflareChallenge)
-                    .with_message(format!("Trang {domain} yêu cầu xác minh Cloudflare."))
-                    .with_hint(
-                        "Mở Cài đặt -> Cookies, thêm hoặc cập nhật cookies cho domain này rồi thử lại.",
-                    )
-                    .with_http_status(403));
+                return Err(firewall_block_error(&html, status, chapter_url_or_id));
             }
         }
 
@@ -1456,13 +1495,13 @@ impl GenericExtractor {
     }
 }
 
-struct GalleryFetchResult {
-    pages: Vec<String>,
-    derived_gallery: bool,
-    cdn_hosts: Vec<String>,
-    rolling_page_urls: Vec<String>,
-    resolved_page_samples: Vec<Vec<String>>,
-    failed: bool,
+pub struct GalleryFetchResult {
+    pub pages: Vec<String>,
+    pub derived_gallery: bool,
+    pub cdn_hosts: Vec<String>,
+    pub rolling_page_urls: Vec<String>,
+    pub resolved_page_samples: Vec<Vec<String>>,
+    pub failed: bool,
 }
 
 impl Default for GalleryFetchResult {

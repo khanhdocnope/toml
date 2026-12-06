@@ -1,6 +1,10 @@
 /**
- * Fetch wrapper for mangadl FastAPI backend
+ * Fetch wrapper for mangadl backend
  */
+
+import { runInAppVerifyModal } from './components/verify-modal.js';
+
+let cachedEmbeddedWebView = null;
 
 export class ApiError extends Error {
   constructor(message, { status = 0, code = 'UNKNOWN', hint = '' } = {}) {
@@ -225,7 +229,18 @@ export const api = {
     });
   },
 
-  verifyBrowser(url, timeoutSec = 180) {
+  async verifyBrowser(url, timeoutSec = 180) {
+    if (cachedEmbeddedWebView === null) {
+      try {
+        const health = await request('/api/health');
+        cachedEmbeddedWebView = Boolean(health?.embedded_webview);
+      } catch {
+        cachedEmbeddedWebView = false;
+      }
+    }
+    if (cachedEmbeddedWebView) {
+      return runInAppVerifyModal(url, timeoutSec, request);
+    }
     return request('/api/cookies/verify-browser', {
       method: 'POST',
       body: JSON.stringify({ url, timeout_sec: timeoutSec }),
@@ -236,8 +251,16 @@ export const api = {
     return request('/api/cookies/verify-browser/cancel', { method: 'POST' });
   },
 
-  // Health
+  // Health & Logs
   getHealth() {
     return request('/api/health');
+  },
+
+  getLogs() {
+    return request('/api/logs');
+  },
+
+  clearLogs() {
+    return request('/api/logs', { method: 'DELETE' });
   },
 };
