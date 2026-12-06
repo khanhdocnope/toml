@@ -263,6 +263,9 @@ function init() {
     if (mountedViewName !== state.view) {
       mountedViewName = state.view;
       elViewRoot.innerHTML = '';
+      elViewRoot.classList.remove('view-enter');
+      void elViewRoot.offsetWidth;
+      elViewRoot.classList.add('view-enter');
       if (state.view === 'add') {
         activeMount = mountAddView(elViewRoot, { onNavigate: navigate });
       } else if (state.view === 'queue') {

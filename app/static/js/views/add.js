@@ -532,8 +532,38 @@ export function mountAddView(container, { onNavigate } = {}) {
     );
   }
 
+  let lastAddSnap = null;
+  function captureAddSnap(s) {
+    return {
+      resolving: s.resolving,
+      resolveError: s.resolveError,
+      resolveResult: s.resolveResult,
+      urlInput: s.urlInput,
+      health: s.health,
+      selectedFormats: s.selectedFormats,
+    };
+  }
+  function isAddChanged(prev, next) {
+    if (!prev) return true;
+    return (
+      prev.resolving !== next.resolving ||
+      prev.resolveError !== next.resolveError ||
+      prev.resolveResult !== next.resolveResult ||
+      prev.urlInput !== next.urlInput ||
+      prev.health !== next.health ||
+      prev.selectedFormats !== next.selectedFormats
+    );
+  }
+
+  lastAddSnap = captureAddSnap(getState());
   render();
   return {
-    update: render,
+    update: (s) => {
+      const nextSnap = captureAddSnap(s || getState());
+      if (isAddChanged(lastAddSnap, nextSnap)) {
+        lastAddSnap = nextSnap;
+        render();
+      }
+    },
   };
 }

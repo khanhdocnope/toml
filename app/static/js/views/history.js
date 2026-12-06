@@ -512,7 +512,7 @@ export function mountHistoryView(container, { onNavigate } = {}) {
     const hist = Array.isArray(state.history) ? state.history : [];
     const jobs = Array.isArray(state.jobs) ? state.jobs : [];
     const hSig = hist.map((h) => `${h.id}:${h.status || ''}:${h.title || ''}`).join('|');
-    const jSig = jobs.map((j) => `${j.id}:${j.status}:${j.done_images}:${j.failed_images}`).join('|');
+    const jSig = jobs.map((j) => `${j.id}:${j.status}`).join('|');
     return `${state.historyLoaded ? 1 : 0}|${hSig}|${jSig}`;
   }
 

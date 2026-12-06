@@ -648,18 +648,17 @@ a { color: var(--accent-text); text-underline-offset: 3px; }
   ::view-transition-old(root) { animation: fade-in var(--dur-fast) var(--curve) reverse both; }
   ::view-transition-new(root) { animation: fade-in var(--dur) var(--curve) both; }
 
-  .view-container,
-  #viewRoot > * {
+  #viewRoot.view-enter {
     animation: view-in var(--dur) var(--curve-out) both;
   }
 
-  .lib-card {
+  #viewRoot.view-enter .lib-card {
     animation: card-in var(--dur) var(--curve-out) both;
   }
-  .lib-card:nth-child(2) { animation-delay: calc(var(--stagger) * 1); } /* allowed: stagger cap <= 5 */
-  .lib-card:nth-child(3) { animation-delay: calc(var(--stagger) * 2); } /* allowed: stagger cap <= 5 */
-  .lib-card:nth-child(4) { animation-delay: calc(var(--stagger) * 3); } /* allowed: stagger cap <= 5 */
-  .lib-card:nth-child(5) { animation-delay: calc(var(--stagger) * 4); } /* allowed: stagger cap <= 5 */
+  #viewRoot.view-enter .lib-card:nth-child(2) { animation-delay: calc(var(--stagger) * 1); } /* allowed: stagger cap <= 5 */
+  #viewRoot.view-enter .lib-card:nth-child(3) { animation-delay: calc(var(--stagger) * 2); } /* allowed: stagger cap <= 5 */
+  #viewRoot.view-enter .lib-card:nth-child(4) { animation-delay: calc(var(--stagger) * 3); } /* allowed: stagger cap <= 5 */
+  #viewRoot.view-enter .lib-card:nth-child(5) { animation-delay: calc(var(--stagger) * 4); } /* allowed: stagger cap <= 5 */
 
   .lib-card-cover-wrap { overflow: hidden; }
   .lib-card-cover-wrap img {
