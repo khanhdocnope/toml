@@ -15,6 +15,7 @@ const BAUBLE_POS = [
 ];
 
 const rnd = (a, b) => a + Math.random() * (b - a);
+const lerp = (a, b, t) => a + (b - a) * t;
 
 function isHolidayEnabled() {
   try {
@@ -236,15 +237,75 @@ function createRoomBackdrop() {
         ctx.fillStyle = '#d4a359';
         ctx.fillRect(dx + 40, ky + 24, 12, 3);
       }
-      // Ấm trà & tách cacao nóng trên quầy bếp
-      const mx = kx + 86;
+      // Dây đèn Giáng Sinh treo tường bếp phía trên
+      ctx.save();
+      ctx.strokeStyle = 'rgba(20, 45, 32, 0.85)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(kx - 20, 88);
+      ctx.quadraticCurveTo(kx + kw * 0.38, 126, wx - 16, 94);
+      ctx.stroke();
+      const garColors = ['#ffb42e', '#e8344e', '#3fd08f', '#8fd0ff'];
+      for (let i = 1; i <= 11; i += 1) {
+        const u = i / 12;
+        const gx = lerp(kx - 20, wx - 16, u);
+        const gy = (1 - u) * (1 - u) * 88 + 2 * (1 - u) * u * 126 + u * u * 94;
+        const glow = 0.65 + 0.35 * Math.sin(t * 2.4 + i * 0.7);
+        const col = garColors[i % garColors.length];
+        ctx.fillStyle = col;
+        ctx.globalAlpha = 0.25 * glow;
+        ctx.beginPath();
+        ctx.arc(gx, gy + 6, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 0.9 * glow;
+        ctx.beginPath();
+        ctx.arc(gx, gy + 5, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Vòng nguyệt quế Giáng Sinh treo tường bên trái cửa sổ
+      const wrX = wx - 72;
+      const wrY = wy + 64;
+      if (wrX > kx + 180) {
+        ctx.save();
+        ctx.strokeStyle = '#1d6b4d';
+        ctx.lineWidth = 14;
+        ctx.beginPath();
+        ctx.arc(wrX, wrY, 26, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = '#2d8a64';
+        ctx.lineWidth = 7;
+        ctx.setLineDash([4, 6]);
+        ctx.beginPath();
+        ctx.arc(wrX, wrY, 26, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        for (const [bx, by, col] of [[-18, -14, '#e8344e'], [18, -12, '#ffb42e'], [0, 25, '#e8344e'], [-16, 16, '#ffb42e'], [16, 16, '#8fd0ff']]) {
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.arc(wrX + bx, wrY + by, 3.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // Nơ đỏ trên đỉnh vòng nguyệt quế
+        ctx.fillStyle = '#e8344e';
+        ctx.beginPath();
+        ctx.ellipse(wrX - 10, wrY - 26, 11, 6, -0.3, 0, Math.PI * 2);
+        ctx.ellipse(wrX + 10, wrY - 26, 11, 6, 0.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillRect(wrX - 4, wrY - 30, 8, 8);
+        ctx.restore();
+      }
+
+      // Đồ dùng ấm áp trên mặt quầy bếp: ấm đun, tách cacao nóng, hũ bánh quy & chồng đĩa
+      const mx = kx + 66;
       ctx.fillStyle = '#e8344e';
       ctx.beginPath();
       ctx.roundRect(mx, ky - 28, 18, 18, 3);
       ctx.fill();
       ctx.fillStyle = '#eef4ff';
       ctx.fillRect(mx + 2, ky - 28, 14, 4);
-      ctx.strokeStyle = 'rgba(255, 240, 220, 0.35)';
+      ctx.strokeStyle = 'rgba(255, 240, 220, 0.4)';
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.moveTo(mx + 6, ky - 32);
@@ -253,15 +314,53 @@ function createRoomBackdrop() {
       ctx.quadraticCurveTo(mx + 15 + Math.cos(t * 2) * 3, ky - 41, mx + 11, ky - 48);
       ctx.stroke();
 
-      // Kệ gỗ treo tường nhỏ + lọ gia vị
-      const sx = wx - 170;
-      const sy = wy + 135;
-      if (sx > 260) {
+      // Ấm trà đồng trên quầy bếp
+      const tx = kx + 132;
+      ctx.fillStyle = '#c88a4b';
+      ctx.beginPath();
+      ctx.ellipse(tx, ky - 20, 18, 13, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#8b5a2b';
+      ctx.fillRect(tx - 8, ky - 35, 16, 5);
+      ctx.strokeStyle = '#c88a4b';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(tx - 16, ky - 22, 7, Math.PI * 0.5, Math.PI * 1.5);
+      ctx.stroke();
+
+      // Hũ bánh quy gừng + chồng đĩa sứ bên phải quầy bếp
+      const jx = kx + 220;
+      if (jx < W - 260) {
+        ctx.fillStyle = 'rgba(238, 244, 255, 0.25)';
+        ctx.beginPath();
+        ctx.roundRect(jx, ky - 38, 26, 28, 5);
+        ctx.fill();
+        ctx.fillStyle = '#d98a3d';
+        ctx.beginPath();
+        ctx.arc(jx + 13, ky - 20, 7, 0, Math.PI * 2);
+        ctx.arc(jx + 9, ky - 28, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#e8344e';
+        ctx.fillRect(jx - 2, ky - 42, 30, 6);
+
+        // Chồng đĩa sứ
+        for (let p = 0; p < 3; p += 1) {
+          ctx.fillStyle = p % 2 ? '#dbe4f0' : '#eef4ff';
+          ctx.beginPath();
+          ctx.roundRect(jx + 44, ky - 14 - p * 5, 34, 4, 2);
+          ctx.fill();
+        }
+      }
+
+      // Kệ gỗ treo tường + lọ gia vị & cây xanh nhỏ
+      const sx = kx + 34;
+      const sy = ky - 96;
+      if (sy > 310) {
         ctx.fillStyle = '#4e2f20';
         ctx.beginPath();
-        ctx.roundRect(sx, sy, 126, 9, 3);
+        ctx.roundRect(sx, sy, 156, 9, 3);
         ctx.fill();
-        for (const [ox, col] of [[16, '#fbbf24'], [46, '#3fd08f'], [76, '#f472b6']]) {
+        for (const [ox, col] of [[16, '#fbbf24'], [46, '#3fd08f'], [76, '#f472b6'], [108, '#8fd0ff']]) {
           ctx.fillStyle = col;
           ctx.beginPath();
           ctx.roundRect(sx + ox, sy - 20, 16, 20, 3);
@@ -273,7 +372,7 @@ function createRoomBackdrop() {
       ctx.restore();
     }
 
-    // 5. Sàn gỗ ấm áp phía dưới
+    // 5. Sàn gỗ ấm áp phía dưới + thảm dệt Giáng Sinh
     const floorGrad = ctx.createLinearGradient(0, floorY, 0, H);
     floorGrad.addColorStop(0, '#3a2216');
     floorGrad.addColorStop(0.35, '#2b1810');
@@ -290,6 +389,22 @@ function createRoomBackdrop() {
         ctx.lineTo(W, r);
         ctx.stroke();
       }
+    }
+
+    // Thảm len dệt nhỏ trước quầy bếp
+    if (W > 760) {
+      const rx = Math.max(300, W * 0.34);
+      const rw = Math.min(340, W * 0.28);
+      const ry = floorY + 16;
+      ctx.save();
+      ctx.fillStyle = '#6b1d2f';
+      ctx.beginPath();
+      ctx.roundRect(rx, ry, rw, 52, 8);
+      ctx.fill();
+      ctx.strokeStyle = '#d4a359';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(rx + 8, ry + 6, rw - 16, 40);
+      ctx.restore();
     }
   };
 
