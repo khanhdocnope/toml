@@ -114,6 +114,7 @@ export function createNoelKittenController() {
       <button type="button" class="xmas-toy-btn is-active" data-toy="hand" title="Vuốt ve bé mèo">🖐️ Vuốt ve</button>
       <button type="button" class="xmas-toy-btn" data-toy="laser" title="Chiếu đèn laser cho mèo đuổi">🔴 Laser</button>
       <button type="button" class="xmas-toy-btn" data-toy="feather" title="Đùa mèo với lông vũ">🪶 Lông vũ</button>
+      <button type="button" class="xmas-toy-btn" data-toy-replay title="Xem lại hoạt cảnh mở đầu">↺ Intro</button>
       <button type="button" class="xmas-toy-btn" data-toy-collapse title="Thu gọn / Mở rộng">–</button>
     `;
     document.body.appendChild(dock);
@@ -123,6 +124,7 @@ export function createNoelKittenController() {
         toyMode = btn.dataset.toy;
         dock.querySelectorAll('[data-toy]').forEach((b) => b.classList.toggle('is-active', b === btn));
         if (toyMode === 'laser' || toyMode === 'feather') {
+          if (ai.act === 'intro') ai.act = 'playtime';
           ai.until = 0; // Đánh thức mèo đuổi theo đồ chơi ngay lập tức
           if (ai.plat === 'box' && ai.mode !== 'jump') {
             ai.forceHopOut = true;
@@ -134,6 +136,18 @@ export function createNoelKittenController() {
           ai.until = performance.now() + 1800;
         }
       });
+    });
+
+    dock.querySelector('[data-toy-replay]').addEventListener('click', () => {
+      ai.act = 'intro';
+      ai.introTime = 0;
+      ai.introFired.clear();
+      ai.plat = 'box';
+      ai.jump = null;
+      ai.mode = 'inBox';
+      ai.hasHat = false;
+      ai.dir = 1;
+      ai.inited = false;
     });
 
     const collapseBtn = dock.querySelector('[data-toy-collapse]');
@@ -156,6 +170,19 @@ export function createNoelKittenController() {
 
   // Kitten AI state
   const ai = {
+    act: 'intro', // 'intro' | 'playtime'
+    introTime: 0,
+    introFired: new Set(),
+    hasHat: false,
+    boxWobble: 0,
+    boxSqX: 1,
+    boxSqY: 1,
+    flapOpen: 0,
+    bowLoose: 0,
+    kittenVisible: false,
+    kittenRise: 0,
+    introExpr: 'normal',
+    merryAlpha: 0,
     mode: 'inBox', // 'inBox' | 'walk' | 'chase' | 'jump' | 'sit' | 'sleep'
     x: 0,
     y: 0,
@@ -478,16 +505,18 @@ export function createNoelKittenController() {
     const box = getBoxGeom(W, H);
     ctx.save();
     ctx.translate(box.cx, box.bottom);
-    ctx.scale(SCENE_SCALE, SCENE_SCALE);
+    ctx.rotate(ai.act === 'intro' ? ai.boxWobble : 0);
+    ctx.scale(SCENE_SCALE * (ai.act === 'intro' ? ai.boxSqX : 1), SCENE_SCALE * (ai.act === 'intro' ? ai.boxSqY : 1));
     const x = -BOX_W / 2;
     const y = -BOX_H;
     const flapLen = BOX_W * 0.5;
+    const flapAngle = (ai.act === 'intro' ? ai.flapOpen : 1.05) * 2.1;
 
     // Nắp mở hai bên
     for (const side of [-1, 1]) {
       ctx.save();
       ctx.translate(side < 0 ? x : x + BOX_W, y);
-      ctx.rotate(side * 2.1);
+      ctx.rotate(side * flapAngle);
       ctx.fillStyle = '#ba8352';
       ctx.beginPath();
       ctx.roundRect(side < 0 ? 0 : -flapLen, -14, flapLen, 14, 3);
@@ -513,12 +542,32 @@ export function createNoelKittenController() {
     ctx.fillRect(-18, y, 36, BOX_H);
     ctx.fillStyle = '#f43f5e';
     ctx.fillRect(x, y + 54, BOX_W, 24);
+
+    // Nơ đỏ trên nắp (bung ra khi mở hộp ở Intro)
+    const bowLoose = ai.act === 'intro' ? ai.bowLoose : 1;
+    if (bowLoose < 0.98) {
+      ctx.save();
+      ctx.translate(bowLoose * 120, y - 12 + Math.pow(bowLoose, 1.8) * 110);
+      ctx.rotate(bowLoose * 1.1);
+      ctx.globalAlpha = 1 - bowLoose * 0.85;
+      ctx.fillStyle = '#e11d48';
+      ctx.beginPath();
+      ctx.ellipse(-22, -4, 24, 12, -0.25, 0, Math.PI * 2);
+      ctx.ellipse(22, -4, 24, 12, 0.25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f43f5e';
+      ctx.beginPath();
+      ctx.roundRect(-9, -10, 18, 14, 5);
+      ctx.fill();
+      ctx.restore();
+    }
     ctx.restore();
   };
 
   const drawKittenSprite = (ctx, t) => {
+    if (ai.act === 'intro' && !ai.kittenVisible) return;
     const now = performance.now();
-    const isHappy = now < ai.happyUntil;
+    const isHappy = now < ai.happyUntil || (ai.act === 'intro' && ai.introExpr === 'happy');
     const isSleeping = ai.mode === 'sleep';
     const isWalking = ai.mode === 'walk' || ai.mode === 'chase';
     const depth = ai.depth || 1;
@@ -714,11 +763,13 @@ export function createNoelKittenController() {
       ctx.stroke();
     }
 
-    // Mũ Giáng sinh (5 kiểu luân phiên)
-    ctx.save();
-    ctx.translate(0, -75);
-    drawHat(ctx, HATS[hatIdx], t);
-    ctx.restore();
+    // Mũ Giáng sinh (chỉ đội sau khi thụp xuống đổi mũ trong Intro hoặc ở Playtime)
+    if (ai.act !== 'intro' || ai.hasHat) {
+      ctx.save();
+      ctx.translate(0, -75);
+      drawHat(ctx, HATS[hatIdx], t);
+      ctx.restore();
+    }
 
     ctx.restore(); // end head
     ctx.restore(); // end kitten
@@ -908,18 +959,102 @@ export function createNoelKittenController() {
       p.y += p.vy * dt;
     }
 
-    // Kitten AI movement (luôn chạy khi có đồ chơi hoặc đi dạo nhẹ nhàng)
+    // Kitten AI & Act 1 Intro sequence
     const now = performance.now();
     ai.swatCooldown = Math.max(0, ai.swatCooldown - dt);
     ai.sqX = lerp(ai.sqX || 1, 1, Math.min(1, dt * 10));
     ai.sqY = lerp(ai.sqY || 1, 1, Math.min(1, dt * 10));
-    if (ai.forceHopOut && ai.plat === 'box' && ai.mode !== 'jump') {
+
+    if (ai.act === 'intro') {
+      ai.introTime += dt;
+      const it = ai.introTime;
+      const fire = (id, time, fn) => {
+        if (it >= time && it < time + 0.3 && !ai.introFired.has(id)) {
+          ai.introFired.add(id);
+          fn();
+        }
+      };
+
+      // 0..1.6s: Hộp rung lắc -> bung nắp
+      if (it < 1.6) {
+        const w1 = Math.exp(-Math.pow((it - 0.45) / 0.14, 2));
+        const w2 = Math.exp(-Math.pow((it - 1.0) / 0.16, 2));
+        ai.boxWobble = Math.sin(it * 28) * (w1 * 0.06 + w2 * 0.085);
+        const sq = w1 * 0.06 + w2 * 0.1;
+        ai.boxSqX = 1 + sq;
+        ai.boxSqY = 1 - sq;
+        ai.flapOpen = it > 1.15 ? clamp((it - 1.15) / 0.4, 0, 1.05) : 0;
+        ai.bowLoose = it > 1.15 ? clamp((it - 1.15) / 0.55, 0, 1) : 0;
+        ai.kittenVisible = false;
+        ai.y = box.rimY + 46;
+      } else {
+        ai.boxWobble = 0;
+        ai.boxSqX = 1;
+        ai.boxSqY = 1;
+        ai.flapOpen = 1.05;
+        ai.bowLoose = 1;
+        ai.kittenVisible = true;
+      }
+
+      // 1.6..3.2s: Bật lên khỏi hộp
+      if (it >= 1.6 && it < 3.2) {
+        const p = clamp((it - 1.6) / 0.45, 0, 1);
+        const rise = 1 - Math.pow(1 - p, 3);
+        ai.y = lerp(box.rimY + 46, box.rimY + 8, rise);
+        ai.introExpr = 'normal';
+        fire('pop', 1.6, () => spawnBurst(box.cx, box.rimY, 'sparkle'));
+      }
+      // 3.2..5.4s: Ngước nhìn & vồ quả châu đỏ
+      if (it >= 3.2 && it < 5.4) {
+        ai.y = box.rimY + 8 + Math.sin(it * 3.5) * 1.5;
+        ai.lookX = 0.45;
+        ai.lookY = -0.65;
+        fire('bat', 4.1, () => {
+          bauble.vel += 3.6;
+          ai.y = box.rimY - 6;
+          ai.introExpr = 'happy';
+          spawnBurst(box.cx + 26, box.rimY - 36, 'heart');
+        });
+      }
+      // 5.4..6.6s: Thụp xuống hộp đổi mũ
+      if (it >= 5.4 && it < 6.6) {
+        const down = clamp((it - 5.4) / 0.35, 0, 1);
+        ai.y = lerp(box.rimY + 8, box.rimY + 38, down);
+        ai.introExpr = 'normal';
+        ai.hasHat = false;
+      }
+      // 6.6..9.0s: Bật lên đội mũ Noel & hiện Merry Christmas
+      if (it >= 6.6 && it < 9.0) {
+        ai.hasHat = true;
+        const p = clamp((it - 6.6) / 0.4, 0, 1);
+        ai.y = lerp(box.rimY + 38, box.rimY + 8, 1 - Math.pow(1 - p, 3));
+        ai.introExpr = 'happy';
+        ai.blush = 0.7;
+        ai.merryAlpha = clamp((it - 7.1) / 0.8, 0, 1);
+        fire('hatPop', 6.65, () => {
+          spawnBurst(box.cx, box.rimY - 24, 'heart');
+          talk('Merry Christmas!', 2200);
+        });
+      }
+      // >= 9.0s: Chuyển sang Playtime tự do di chuyển!
+      if (it >= 9.0) {
+        ai.act = 'playtime';
+        ai.merryAlpha = 0;
+        ai.introExpr = 'normal';
+        ai.until = now + 700;
+      }
+      ai.x = box.cx;
+      ai.groundY = box.rimY + 8;
+      ai.depth = 1;
+    } else if (ai.forceHopOut && ai.plat === 'box' && ai.mode !== 'jump') {
       ai.forceHopOut = false;
       const targetX = pointerX > 0 ? clamp(pointerX, W - 280, W - 165) : W - 210;
       startJumpTo('ground', targetX, W, H, drift);
     }
 
-    if (ai.mode === 'jump' && ai.jump) {
+    if (ai.act === 'intro') {
+      // Đang chạy hoạt cảnh mở đầu
+    } else if (ai.mode === 'jump' && ai.jump) {
       ai.jump.t += dt;
       const k = Math.min(1, ai.jump.t / ai.jump.d);
       const baseY = lerp(ai.jump.sy, ai.jump.ey, k);
