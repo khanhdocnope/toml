@@ -304,14 +304,20 @@ export function createNoelKittenController() {
       return;
     }
 
-    if (r < 0.24) {
+    if (r < 0.22) {
       ai.mode = 'sit';
-      ai.until = now + rnd(1400, 2600);
-    } else if (r < 0.64) {
+      ai.until = now + rnd(1400, 2400);
+    } else if (r < 0.56) {
       ai.tx = clamp(ai.x + rnd(-200, 200), s.x1, s.x2);
       ai.mode = 'walk';
-      ai.until = now + 4500;
+      ai.until = now + 4200;
     } else {
+      // Ưu tiên nhảy lên mặt quầy bếp để chơi cùng cốc cacao
+      const counterS = getSurface('counter', W, H, drift);
+      if (ai.plat === 'ground' && counterS.ok && Math.random() < 0.5) {
+        startJumpTo('counter', clamp(ai.x, counterS.x1, counterS.x2), W, H, drift);
+        return;
+      }
       const next = pickNextPerch(W, H, drift);
       const ns = getSurface(next, W, H, drift);
       startJumpTo(next, next === 'box' ? ns.x1 : rnd(ns.x1, ns.x2), W, H, drift);
@@ -375,6 +381,12 @@ export function createNoelKittenController() {
     if (Math.hypot(x - box.cx, y - (box.bottom - 28)) < 52) {
       if (ai.plat === 'box') ai.forceHopOut = true;
       else startJumpTo('box', box.cx, W, H, []);
+      return true;
+    }
+    // Bấm vào mặt quầy bếp -> gọi mèo nhảy lên quầy bếp
+    const counterS = getSurface('counter', W, H, []);
+    if (counterS.ok && Math.abs(y - counterS.y) < 38 && x >= counterS.x1 && x <= counterS.x2) {
+      startJumpTo('counter', x, W, H, []);
       return true;
     }
     return false;
@@ -958,15 +970,21 @@ export function createNoelKittenController() {
           ai.happyUntil = now + 700;
           spawnBurst(targetPt.x, targetPt.y, 'sparkle');
           if (Math.random() < 0.35) talk(toyMode === 'laser' ? 'Bắt được rồi!' : 'Meo~!', 1100);
-        } else if (pointerX > 0 && targetPt.y < ai.y - 110 && ai.swatCooldown <= 0 && Math.abs(dx) < 90) {
-          // Nhảy lên card gần con trỏ để đuổi theo
-          const highPerch = [...document.querySelectorAll('.panel, .manga-card, .queue-item')].find((el) => {
-            const r = el.getBoundingClientRect();
-            return r.width > 90 && pointerX >= r.left && pointerX <= r.right && Math.abs(r.top - targetPt.y) < 150;
-          });
-          if (highPerch) {
-            ai.swatCooldown = 1.6;
-            startJumpTo(highPerch, pointerX, W, H, drift);
+        } else if (pointerX > 0 && targetPt.y < ai.y - 90 && ai.swatCooldown <= 0 && Math.abs(dx) < 120) {
+          // Nhảy lên quầy bếp hoặc card gần con trỏ để đuổi theo
+          const counterS = getSurface('counter', W, H, drift);
+          if (counterS.ok && targetPt.x >= counterS.x1 && targetPt.x <= counterS.x2 && Math.abs(targetPt.y - counterS.y) < 90 && ai.plat !== 'counter') {
+            ai.swatCooldown = 1.4;
+            startJumpTo('counter', targetPt.x, W, H, drift);
+          } else {
+            const highPerch = [...document.querySelectorAll('.panel, .manga-card, .queue-item')].find((el) => {
+              const r = el.getBoundingClientRect();
+              return r.width > 90 && pointerX >= r.left && pointerX <= r.right && Math.abs(r.top - targetPt.y) < 150;
+            });
+            if (highPerch) {
+              ai.swatCooldown = 1.6;
+              startJumpTo(highPerch, pointerX, W, H, drift);
+            }
           }
         }
         if (toyMode !== 'laser' && toyMode !== 'feather') {
