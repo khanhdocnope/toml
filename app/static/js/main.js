@@ -25,6 +25,7 @@ import { mountHistoryView } from './views/history.js';
 import { mountSettingsView } from './views/settings.js';
 import { showToast } from './components/toast.js';
 import { isSetupCompleted, openSetupWizard } from './components/setup-wizard.js';
+import { initChristmasTheme } from './components/christmas-fx.js';
 
 const VALID_VIEWS = new Set(['add', 'queue', 'library', 'history', 'settings']);
 
@@ -55,6 +56,7 @@ function isValidHttpUrl(str) {
 function init() {
   // Apply saved / OS theme immediately
   applyTheme(getState().theme);
+  initChristmasTheme();
 
   // Listen to OS theme changes when mode === 'system'
   if (window.matchMedia) {
