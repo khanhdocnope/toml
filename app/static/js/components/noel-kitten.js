@@ -304,13 +304,13 @@ export function createNoelKittenController() {
       return;
     }
 
-    if (r < 0.22) {
+    if (r < 0.16) {
       ai.mode = 'sit';
-      ai.until = now + rnd(1400, 2400);
+      ai.until = now + rnd(900, 1700);
     } else if (r < 0.56) {
-      ai.tx = clamp(ai.x + rnd(-200, 200), s.x1, s.x2);
+      ai.tx = clamp(ai.x + rnd(-210, 210), s.x1, s.x2);
       ai.mode = 'walk';
-      ai.until = now + 4200;
+      ai.until = now + 3800;
     } else {
       // Ưu tiên nhảy lên mặt quầy bếp để chơi cùng cốc cacao
       const counterS = getSurface('counter', W, H, drift);
@@ -944,7 +944,7 @@ export function createNoelKittenController() {
           ai.until = now + rnd(1500, 3000);
         }
       }
-    } else if (!reducedMotion || toyMode === 'laser' || toyMode === 'feather') {
+    } else {
       const s = getSurface(ai.plat, W, H, drift);
       if (!s.ok) ai.plat = 'ground';
       const activeS = getSurface(ai.plat, W, H, drift);
@@ -1004,11 +1004,6 @@ export function createNoelKittenController() {
       }
       ai.x = clamp(ai.x, activeS.x1, activeS.x2);
       if (now > ai.until && ai.mode !== 'chase') think(W, H, drift);
-    } else {
-      // Giữ nguyên vị trí hiện tại nếu reduced-motion bật, tuyệt đối không dịch chuyển về hộp
-      const activeS = getSurface(ai.plat, W, H, drift);
-      ai.groundY = activeS.y;
-      ai.depth = activeS.depth || 1;
     }
 
     // Draw back scene -> kitten -> front kraft box (only if inside box, draw front over lower body!) -> toys
