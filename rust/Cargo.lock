@@ -2300,6 +2300,7 @@ dependencies = [
  "scraper",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tao",
  "tempfile",
  "tokio",
@@ -2308,6 +2309,7 @@ dependencies = [
  "url",
  "winresource",
  "wry",
+ "zip",
 ]
 
 [[package]]
@@ -5576,6 +5578,7 @@ dependencies = [
  "arbitrary",
  "crc32fast",
  "crossbeam-utils",
+ "flate2",
  "indexmap",
  "memchr",
  "time",

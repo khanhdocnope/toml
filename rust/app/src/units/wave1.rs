@@ -149,19 +149,22 @@ pub fn router() -> Router<Wave1State> {
 
 const APP_CSP: &str = "default-src 'self'; img-src 'self' data: blob: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:*";
 
-async fn serve_index() -> Response {
-    match StaticAssets::get("index.html") {
-        Some(asset) => (
+async fn serve_index(State(state): State<Wave1State>) -> Response {
+    let bytes = super::ui_ota::read_override_asset(&state.paths.data_dir, "index.html")
+        .or_else(|| StaticAssets::get("index.html").map(|a| a.data.into_owned()));
+    match bytes {
+        Some(data) => (
             StatusCode::OK,
             [
                 (header::CONTENT_TYPE, "text/html; charset=utf-8"),
                 (header::ACCEPT_RANGES, "bytes"),
+                (header::CACHE_CONTROL, "no-cache"),
                 (header::CONTENT_SECURITY_POLICY, APP_CSP),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                 (header::REFERRER_POLICY, "no-referrer"),
                 (header::X_FRAME_OPTIONS, "SAMEORIGIN"),
             ],
-            asset.data.into_owned(),
+            data,
         )
             .into_response(),
         None => Json(json!({
@@ -172,13 +175,15 @@ async fn serve_index() -> Response {
     }
 }
 
-async fn serve_static(Path(path): Path<String>) -> Response {
+async fn serve_static(State(state): State<Wave1State>, Path(path): Path<String>) -> Response {
     let clean = path.trim_start_matches('/');
     if clean.is_empty() || clean.contains("..") || clean.contains('\\') {
         return json_detail(StatusCode::FORBIDDEN, "Access denied");
     }
-    match StaticAssets::get(clean) {
-        Some(asset) => {
+    let asset_bytes = super::ui_ota::read_override_asset(&state.paths.data_dir, clean)
+        .or_else(|| StaticAssets::get(clean).map(|a| a.data.into_owned()));
+    match asset_bytes {
+        Some(data) => {
             let mime = mime_guess::from_path(clean)
                 .first_or_octet_stream()
                 .essence_str()
@@ -189,12 +194,24 @@ async fn serve_static(Path(path): Path<String>) -> Response {
                     [
                         (header::CONTENT_TYPE, mime.as_str()),
                         (header::ACCEPT_RANGES, "bytes"),
+                        (header::CACHE_CONTROL, "no-cache"),
                         (header::CONTENT_SECURITY_POLICY, APP_CSP),
                         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                         (header::REFERRER_POLICY, "no-referrer"),
                         (header::X_FRAME_OPTIONS, "SAMEORIGIN"),
                     ],
-                    asset.data.into_owned(),
+                    data,
+                )
+                    .into_response()
+            } else if mime.contains("javascript") || mime.starts_with("text/css") {
+                (
+                    StatusCode::OK,
+                    [
+                        (header::CONTENT_TYPE, mime.as_str()),
+                        (header::ACCEPT_RANGES, "bytes"),
+                        (header::CACHE_CONTROL, "no-cache"),
+                    ],
+                    data,
                 )
                     .into_response()
             } else {
@@ -204,7 +221,7 @@ async fn serve_static(Path(path): Path<String>) -> Response {
                         (header::CONTENT_TYPE, mime.as_str()),
                         (header::ACCEPT_RANGES, "bytes"),
                     ],
-                    asset.data.into_owned(),
+                    data,
                 )
                     .into_response()
             }

@@ -263,4 +263,18 @@ export const api = {
   clearLogs() {
     return request('/api/logs', { method: 'DELETE' });
   },
+
+  // UI OTA Sync
+  getUiUpdateStatus() {
+    return request('/api/ui-update/status');
+  },
+
+  syncUiUpdate(manifestUrl) {
+    const body = manifestUrl ? JSON.stringify({ manifest_url: manifestUrl }) : JSON.stringify({});
+    return request('/api/ui-update/sync', { method: 'POST', body });
+  },
+
+  resetUiUpdate() {
+    return request('/api/ui-update/reset', { method: 'POST' });
+  },
 };

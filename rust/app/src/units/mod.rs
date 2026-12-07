@@ -1,3 +1,4 @@
+pub mod ui_ota;
 pub mod wave1;
 pub mod wave3;
 
@@ -49,6 +50,7 @@ pub fn router() -> Router<Wave1State> {
     Router::new()
         .merge(wave1::router())
         .merge(wave3::router())
+        .merge(ui_ota::router())
         .layer(middleware::from_fn(cors_layer))
 }
 

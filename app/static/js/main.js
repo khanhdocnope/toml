@@ -327,6 +327,22 @@ function init() {
       if (!isSetupCompleted()) {
         openSetupWizard({ settings, health });
       }
+      if (!settings || settings.ui_auto_sync !== false) {
+        api.syncUiUpdate()
+          .then((res) => {
+            if (res && res.updated) {
+              showToast({
+                type: 'ok',
+                title: `Đã tải giao diện mới (${res.version || 'OTA'})`,
+                message: 'Tải lại ứng dụng để áp dụng ngay.',
+                actionLabel: 'Tải lại',
+                onAction: () => window.location.reload(),
+                duration: 12000,
+              });
+            }
+          })
+          .catch(() => {});
+      }
     })
     .catch(() => {});
 

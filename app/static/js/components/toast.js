@@ -4,7 +4,7 @@
 
 import { el } from '../utils.js';
 
-export function showToast({ type = 'info', title = '', message = '', duration = 3500 } = {}) {
+export function showToast({ type = 'info', title = '', message = '', duration = 3500, actionLabel = '', onAction = null } = {}) {
   const container = document.getElementById('toastContainer');
   if (!container) return;
 
@@ -20,9 +20,23 @@ export function showToast({ type = 'info', title = '', message = '', duration = 
     text: '×',
   });
 
+  const actionBtn = actionLabel && typeof onAction === 'function'
+    ? el('button', {
+        type: 'button',
+        className: 'btn btn-primary btn-sm',
+        style: 'margin-top:8px;',
+        text: actionLabel,
+        onClick: () => {
+          dismiss();
+          onAction();
+        },
+      })
+    : null;
+
   const body = el('div', {}, [
     title ? el('div', { style: 'font-weight:600; margin-bottom:2px;', text: title }) : null,
     message ? el('div', { className: 'muted', text: message }) : null,
+    actionBtn,
   ]);
 
   const toast = el('div', {
@@ -30,9 +44,9 @@ export function showToast({ type = 'info', title = '', message = '', duration = 
     role: 'status',
   }, [body, closeBtn]);
 
-  const dismiss = () => {
+  function dismiss() {
     toast.remove();
-  };
+  }
   closeBtn.addEventListener('click', dismiss);
 
   container.appendChild(toast);

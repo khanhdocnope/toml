@@ -1,0 +1,76 @@
+name: Publish UI Bundle (OTA)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - ui
+      - main
+      - master
+    paths:
+      - "app/static/**"
+
+permissions:
+  contents: write
+
+jobs:
+  publish-ui:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Package ui-bundle.zip & ui-manifest.json
+        run: |
+          mkdir -p dist-ui
+          python3 - << 'PYEOF'
+          import hashlib, json, os, re, zipfile
+          from datetime import datetime, timezone
+
+          static_root = "app/static"
+          zip_path = "dist-ui/ui-bundle.zip"
+          with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+              for r, _, files in os.walk(static_root):
+                  for fn in sorted(files):
+                      full = os.path.join(r, fn)
+                      rel = os.path.relpath(full, static_root)
+                      zf.write(full, rel)
+
+          with open(zip_path, "rb") as f:
+              sha256 = hashlib.sha256(f.read()).hexdigest()
+
+          min_ver = "2.0.0"
+          cargo_path = "rust/app/Cargo.toml"
+          if os.path.isfile(cargo_path):
+              with open(cargo_path, "r", encoding="utf-8") as cf:
+                  m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cf.read())
+                  if m:
+                      min_ver = m.group(1)
+
+          sha_short = os.environ.get("GITHUB_SHA", "local")[:7]
+          repo = os.environ.get("GITHUB_REPOSITORY", "owner/repo")
+          date_tag = datetime.now(timezone.utc).strftime("%Y.%m.%d")
+          version = f"{date_tag}-{sha_short}"
+
+          manifest = {
+              "version": version,
+              "min_app_version": min_ver,
+              "bundle_url": f"https://github.com/{repo}/releases/download/ui-latest/ui-bundle.zip",
+              "sha256": sha256,
+          }
+          with open("dist-ui/ui-manifest.json", "w", encoding="utf-8") as mf:
+              json.dump(manifest, mf, indent=2)
+          print("Generated manifest:", json.dumps(manifest))
+          PYEOF
+
+      - name: Publish rolling UI bundle to GitHub Release (ui-latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ui-latest
+          name: Latest UI Bundle (OTA)
+          prerelease: true
+          make_latest: "false"
+          files: |
+            dist-ui/ui-bundle.zip
+            dist-ui/ui-manifest.json

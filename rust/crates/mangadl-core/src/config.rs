@@ -93,5 +93,7 @@ pub fn default_settings(download_dir: &Path) -> Map<String, Value> {
     map.insert("allow_private_hosts".to_string(), json!(false));
     map.insert("keep_add_scan_state".to_string(), json!(false));
     map.insert("theme".to_string(), json!("system"));
+    map.insert("ui_manifest_url".to_string(), json!("https://github.com/khanhdocnope/toml/releases/download/ui-latest/ui-manifest.json"));
+    map.insert("ui_auto_sync".to_string(), json!(true));
     map
 }
