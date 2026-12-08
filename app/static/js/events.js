@@ -11,6 +11,27 @@ let reconnectTimer = null;
 let hasConnectedOnce = false;
 let backoffMs = 1000;
 let fetchingDetailForJob = null;
+let lastNotifiedAppUpdateVersion = null;
+
+export function notifyAppUpdateReady(info) {
+  const version = info?.version || info?.latest_version || '';
+  if (!version || lastNotifiedAppUpdateVersion === version) return;
+  lastNotifiedAppUpdateVersion = version;
+  showToast({
+    type: 'ok',
+    title: `Đã tải bản cập nhật mới (v${version})`,
+    message: 'Ứng dụng sẽ tự động cập nhật khi khởi động lại.',
+    actionLabel: 'Khởi động lại ngay',
+    onAction: async () => {
+      try {
+        await api.restartAppForUpdate();
+      } catch (err) {
+        showToast({ type: 'err', message: err.message || 'Không thể khởi động lại.' });
+      }
+    },
+    duration: 0,
+  });
+}
 
 export async function syncJobs() {
   try {
@@ -158,6 +179,30 @@ export function connectEvents() {
       applyTheme(settings.theme);
       setState({ theme: settings.theme });
     }
+  });
+
+  es.addEventListener('app_update.status', (ev) => {
+    const payload = safeJson(ev.data);
+    if (!payload) return;
+    setState({ appUpdate: payload });
+    if (payload.ready_to_restart) {
+      notifyAppUpdateReady(payload);
+    }
+  });
+
+  es.addEventListener('app_update.ready', (ev) => {
+    const payload = safeJson(ev.data);
+    if (!payload) return;
+    setState((prev) => ({
+      appUpdate: {
+        ...(prev.appUpdate || {}),
+        ...payload,
+        status: 'ready_to_install',
+        ready_to_restart: true,
+        latest_version: payload.version || prev.appUpdate?.latest_version,
+      },
+    }));
+    notifyAppUpdateReady(payload);
   });
 
   // Fallback for unnamed SSE messages

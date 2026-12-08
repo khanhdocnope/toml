@@ -277,4 +277,22 @@ export const api = {
   resetUiUpdate() {
     return request('/api/ui-update/reset', { method: 'POST' });
   },
+
+  // App Binary Auto-Update (GitHub Releases)
+  getAppUpdateStatus() {
+    return request('/api/app-update/status');
+  },
+
+  checkAppUpdate(repo) {
+    const body = repo ? JSON.stringify({ repo }) : JSON.stringify({});
+    return request('/api/app-update/check', { method: 'POST', body });
+  },
+
+  restartAppForUpdate() {
+    return request('/api/app-update/restart', { method: 'POST' });
+  },
+
+  clearPendingAppUpdate() {
+    return request('/api/app-update/pending', { method: 'DELETE' });
+  },
 };

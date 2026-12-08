@@ -26,6 +26,8 @@ const FALLBACK_SETTINGS = {
   allow_private_hosts: false,
   keep_add_scan_state: false,
   theme: 'system',
+  app_auto_update: true,
+  app_update_repo: 'khanhdocnope/toml',
 };
 
 function createSliderField({ label, min, max, step = 1, value, onChange }) {
@@ -99,10 +101,11 @@ export function mountSettingsView(container) {
     if (loading) return;
     loading = true;
     try {
-      const [settings, cookies, health] = await Promise.all([
+      const [settings, cookies, health, appUpdate] = await Promise.all([
         api.getSettings().catch(() => null),
         api.getCookies().catch(() => []),
         api.getHealth().catch(() => null),
+        api.getAppUpdateStatus().catch(() => null),
       ]);
       const patch = {};
       if (settings) {
@@ -112,6 +115,7 @@ export function mountSettingsView(container) {
       }
       patch.cookies = Array.isArray(cookies) ? cookies : (cookies?.cookies || []);
       if (health) patch.health = health;
+      if (appUpdate) patch.appUpdate = appUpdate;
       setState(patch);
     } finally {
       loading = false;
@@ -456,6 +460,97 @@ export function mountSettingsView(container) {
       ]),
       el('p', { className: 'field-help', text: t('settings.pwHint') }),
       el('div', { className: 'code-block', text: 'playwright install chromium' }),
+      el('h2', { className: 'settings-section-title settings-section-title-spaced', text: 'Cập nhật ứng dụng (GitHub)' }),
+      (() => {
+        const up = state.appUpdate || {};
+        const curVer = up.current_version || state.health?.version || '0.1.11';
+        const isBusy = Boolean(up.checking || up.downloading);
+        const isReady = Boolean(up.ready_to_restart);
+
+        let chipClass = 'chip';
+        let statusText = `Phiên bản hiện tại: v${curVer}`;
+        if (up.checking) {
+          statusText = 'Đang kiểm tra phiên bản mới trên GitHub…';
+        } else if (up.downloading) {
+          statusText = `Đang tải bản cập nhật v${up.latest_version || ''}…`;
+        } else if (isReady) {
+          chipClass = 'chip chip-ok';
+          statusText = `Đã tải v${up.latest_version || ''} — tự động cập nhật khi khởi động lại`;
+        } else if (up.status === 'up_to_date') {
+          chipClass = 'chip chip-ok';
+          statusText = `Đã là bản mới nhất (v${curVer})`;
+        } else if (up.status === 'error' && up.last_error) {
+          chipClass = 'chip chip-warn';
+          statusText = up.last_error;
+        }
+
+        const cbAutoUpdate = el('input', { type: 'checkbox', checked: draft.app_auto_update !== false });
+        cbAutoUpdate.addEventListener('change', () => {
+          draft.app_auto_update = cbAutoUpdate.checked;
+          markDraftChanged();
+        });
+
+        const btnCheckUpdate = el('button', {
+          type: 'button',
+          className: 'btn btn-sm',
+          text: isBusy ? 'Đang kiểm tra…' : 'Kiểm tra cập nhật',
+          disabled: isBusy,
+          onClick: async () => {
+            btnCheckUpdate.disabled = true;
+            btnCheckUpdate.textContent = 'Đang kiểm tra…';
+            try {
+              const res = await api.checkAppUpdate();
+              const latestSt = await api.getAppUpdateStatus().catch(() => null);
+              if (latestSt) setState({ appUpdate: latestSt });
+              if (res?.ready_to_restart) {
+                showToast({
+                  type: 'ok',
+                  title: `Đã tải xong v${res.version}`,
+                  message: 'Ứng dụng sẽ tự động cập nhật khi khởi động lại.',
+                });
+              } else if (res?.message) {
+                showToast({ type: 'info', message: res.message });
+              }
+            } catch (err) {
+              showToast({ type: 'err', message: err.message });
+            } finally {
+              render();
+            }
+          },
+        });
+
+        const btnRestartNow = isReady
+          ? el('button', {
+              type: 'button',
+              className: 'btn btn-primary btn-sm',
+              text: 'Khởi động lại để cập nhật',
+              onClick: async () => {
+                btnRestartNow.disabled = true;
+                try {
+                  await api.restartAppForUpdate();
+                } catch (err) {
+                  btnRestartNow.disabled = false;
+                  showToast({ type: 'err', message: err.message });
+                }
+              },
+            })
+          : null;
+
+        return el('div', { className: 'field-row' }, [
+          el('div', { className: 'pw-status-row', style: 'margin-bottom:8px; flex-wrap:wrap;' }, [
+            el('span', { className: chipClass, text: statusText }),
+            el('span', { className: 'mono text-sm muted', text: `v${curVer}` }),
+          ]),
+          el('label', { className: 'toggle-row' }, [
+            el('span', { text: 'Tự động tải bản mới trên GitHub và cập nhật khi khởi động lại' }),
+            cbAutoUpdate,
+          ]),
+          el('div', { className: 'toolbar-cluster', style: 'margin-top:8px;' }, [
+            btnCheckUpdate,
+            btnRestartNow,
+          ]),
+        ]);
+      })(),
     ]);
 
     // 3. Cookies Management
@@ -703,7 +798,7 @@ export function mountSettingsView(container) {
 
   let lastSettingsSig = null;
   function computeSettingsSig(s) {
-    return JSON.stringify([s.settings || null, s.cookies || null]);
+    return JSON.stringify([s.settings || null, s.cookies || null, s.appUpdate || null]);
   }
 
   loadAll();
