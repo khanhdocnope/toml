@@ -1,6 +1,7 @@
 use crate::candidates::{
     CandidatesResult, ImagePattern, PagedGalleryInfo, collect_observed_cdn_hosts,
-    derive_gallery_image_urls, derive_numeric_pattern, detect_paged_gallery,
+    derive_gallery_image_urls, derive_numeric_pattern, derive_numeric_pattern_from_sniffed,
+    detect_paged_gallery,
     extract_embedded_image_list, extract_gallery_thumbnail_extensions,
     extract_paged_gallery_candidates, filter_repeated_warning_images, pick_gallery_page_image,
     rewrite_url_host,
@@ -843,6 +844,38 @@ impl GenericExtractor {
                 };
             }
 
+            // (2b) HTML chỉ chứa `blob:` (site tự tải ảnh bằng JS rồi tạo blob): không có URL ảnh để suy mẫu.
+            // Mở trang 1 bằng trình duyệt, bắt URL ảnh thật qua mạng rồi suy mẫu số cho cả chương.
+            if let Some(browser) = &ctx.browser
+                && !ctx.is_cancelled()
+                && let Ok(sniffed) = browser.sniff_page_images(&page_urls[0]).await
+                && let Some(pat) = derive_numeric_pattern_from_sniffed(&sniffed, total)
+                && let Ok(urls) = resolve_numeric_pattern(
+                    &client,
+                    &headers,
+                    &pat,
+                    total,
+                    &HashMap::new(),
+                    &ctx.host_limiter,
+                )
+                .await
+            {
+                let mut cdn_hosts = pat.hosts.clone();
+                for h in collect_observed_cdn_hosts(&urls) {
+                    if !cdn_hosts.contains(&h) {
+                        cdn_hosts.push(h);
+                    }
+                }
+                return GalleryFetchResult {
+                    pages: urls,
+                    derived_gallery: true,
+                    cdn_hosts,
+                    rolling_page_urls: Vec::new(),
+                    resolved_page_samples: Vec::new(),
+                    failed: false,
+                };
+            }
+
             // (3) Chế độ cuốn chiếu: chỉ bật khi trang 1..2 thật sự có ảnh khác nhau; ngược lại cắt sớm tránh spam 404/ảnh trùng.
             if ctx.rolling_gallery {
                 if samples_0_1[0].is_empty() && samples_0_1[1].is_empty() {
@@ -1476,7 +1509,7 @@ impl GenericExtractor {
         req_headers.insert("Referer".to_string(), final_url);
         req_headers.insert(
             "Accept".to_string(),
-            "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8".to_string(),
+            "image/jpeg,image/png,image/gif,*/*;q=0.8".to_string(), // không xin webp/avif để CDN trả JPEG gốc
         );
 
         Ok(ChapterPages {
@@ -1545,7 +1578,7 @@ async fn probe_image(
     h.insert(RANGE, HeaderValue::from_static("bytes=0-0"));
     h.insert(
         ACCEPT,
-        HeaderValue::from_static("image/avif,image/webp,image/apng,image/*,*/*;q=0.8"),
+        HeaderValue::from_static("image/jpeg,image/png,image/gif,*/*;q=0.8"),
     );
     let host = host_port_key(url);
     for retry in 0..2 {

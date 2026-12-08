@@ -1145,7 +1145,7 @@ impl DownloaderService {
             req_headers.insert("Referer".into(), chapter_url.clone());
             req_headers.insert(
                 "Accept".into(),
-                "image/avif,image/webp,image/apng,image/*,*/*;q=0.8".into(),
+                "image/jpeg,image/png,image/gif,*/*;q=0.8".into(), // không xin webp/avif để CDN trả JPEG gốc
             );
 
             let mut reading_mode = job

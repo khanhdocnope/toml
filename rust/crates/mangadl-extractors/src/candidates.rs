@@ -1915,6 +1915,81 @@ pub fn derive_numeric_pattern(
     })
 }
 
+/// Dựng `ImagePattern` từ các URL ảnh bắt được qua mạng khi mở trang đọc ĐẦU TIÊN (site chỉ đặt
+/// `blob:` trong HTML nên không có URL mẫu nào để so sánh). Gom URL theo (host, thư mục, tiền tố tên,
+/// đuôi, query, độ rộng số), lấy nhóm đông nhất có cặp số liên tiếp (n, n+1) và dùng cặp nhỏ nhất:
+/// khi mở trang 1, ảnh có số nhỏ nhất chính là ảnh trang 1 (các ảnh còn lại là prefetch trang kế).
+pub fn derive_numeric_pattern_from_sniffed(
+    sniffed: &[String],
+    total_pages: usize,
+) -> Option<ImagePattern> {
+    if total_pages < 3 {
+        return None;
+    }
+    type Key = (String, String, String, String, String, usize);
+    let mut order: Vec<Key> = Vec::new();
+    let mut groups: HashMap<Key, Vec<(u64, String)>> = HashMap::new();
+
+    for raw in sniffed {
+        if is_negative_url(raw) {
+            continue;
+        }
+        let Ok(u) = Url::parse(raw) else { continue };
+        if !matches!(u.scheme(), "http" | "https") {
+            continue;
+        }
+        let (dir, base) = posix_dir_and_base(u.path());
+        let (stem, ext) = split_ext(base);
+        let ext_l = ext.to_ascii_lowercase();
+        if !VALID_IMAGE_EXTS.contains(&ext_l.as_str()) {
+            continue;
+        }
+        let digits_start = stem
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !c.is_ascii_digit())
+            .map(|(i, c)| i + c.len_utf8())
+            .unwrap_or(0);
+        let digits = &stem[digits_start..];
+        if digits.is_empty() || digits.len() > 15 {
+            continue;
+        }
+        let Ok(n) = digits.parse::<u64>() else { continue };
+        let host = match u.port() {
+            Some(p) => format!("{}:{p}", u.host_str().unwrap_or("")),
+            None => u.host_str().unwrap_or("").to_string(),
+        };
+        let key: Key = (
+            u.scheme().to_string(),
+            host,
+            format!("{dir}/{}", &stem[..digits_start]),
+            ext_l,
+            u.query().unwrap_or("").to_string(),
+            digits.len(),
+        );
+        if !groups.contains_key(&key) {
+            order.push(key.clone());
+        }
+        groups.entry(key).or_default().push((n, raw.clone()));
+    }
+
+    let mut best: Option<(usize, String, String)> = None;
+    for key in &order {
+        let mut items: Vec<&(u64, String)> = groups[key].iter().collect();
+        items.sort_by_key(|e| e.0);
+        items.dedup_by_key(|e| e.0);
+        let Some(w) = items.windows(2).find(|w| w[1].0 == w[0].0 + 1) else {
+            continue;
+        };
+        let cand = (items.len(), w[0].1.clone(), w[1].1.clone());
+        if best.as_ref().map_or(true, |b| cand.0 > b.0) {
+            best = Some(cand);
+        }
+    }
+    let (_, a, b) = best?;
+    derive_numeric_pattern(&[a], &[b], total_pages)
+}
+
 // ---------------------------------------------------------------------------
 // Danh sách ảnh nhúng sẵn trong trang đọc (__NEXT_DATA__, JSON-LD, biến JS, data-src)
 // ---------------------------------------------------------------------------

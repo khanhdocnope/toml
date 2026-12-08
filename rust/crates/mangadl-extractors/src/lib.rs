@@ -37,6 +37,12 @@ pub struct BrowserChapterResult {
 pub trait BrowserBackend: Send + Sync {
     async fn fetch_series_html(&self, url: &str) -> Result<(String, String), AppError>;
     async fn extract_chapter(&self, url: &str) -> Result<BrowserChapterResult, AppError>;
+    /// Mở `url` bằng trình duyệt và trả về URL các ảnh thật (`image/*`) mà trang tải qua mạng,
+    /// theo thứ tự xuất hiện. Dùng cho site hiển thị ảnh bằng `blob:` (HTML không chứa URL ảnh).
+    /// Mặc định không bắt được gì để các backend/mock hiện có vẫn biên dịch.
+    async fn sniff_page_images(&self, _url: &str) -> Result<Vec<String>, AppError> {
+        Ok(Vec::new())
+    }
     async fn download_image(&self, url: &str, _referer: Option<&str>) -> Result<Vec<u8>, AppError> {
         let _ = url;
         Err(AppError::new(ErrorCode::BrowserMissing)

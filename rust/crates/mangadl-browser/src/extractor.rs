@@ -647,6 +647,77 @@ impl BrowserBackend for CdpBrowserBackend {
         Ok((final_html, final_url))
     }
 
+    async fn sniff_page_images(&self, url: &str) -> Result<Vec<String>, AppError> {
+        let guard = self.pool.acquire_domain_page(url).await?;
+        let collected = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let _ = guard.page.execute(NetworkEnableParams::default()).await;
+        // Không đặt ngưỡng dung lượng: trang trắng/ít chi tiết có thể chỉ vài KB (vd. hr_0002.jpg ~8 KB)
+        // và vẫn phải có mặt để các số trang liền nhau.
+        let net_task = match guard.page.event_listener::<EventResponseReceived>().await {
+            Ok(mut resp_ev) => {
+                let list = collected.clone();
+                Some(tokio::spawn(async move {
+                    let mut seen = HashSet::<String>::new();
+                    while let Some(ev) = resp_ev.next().await {
+                        let mime = ev.response.mime_type.to_ascii_lowercase();
+                        if !mime.starts_with("image/") || mime.contains("svg") {
+                            continue;
+                        }
+                        let img_url = ev.response.url.clone();
+                        if is_negative_url(&img_url) {
+                            continue;
+                        }
+                        if seen.insert(img_url.clone()) {
+                            list.lock().await.push(img_url);
+                        }
+                    }
+                }))
+            }
+            Err(_) => None,
+        };
+
+        let nav_err = match tokio::time::timeout(Duration::from_secs(35), guard.page.goto(url)).await {
+            Err(_) => Some("Quá thời gian tải trang bằng trình duyệt.".to_string()),
+            Ok(Err(e)) => Some(format!("Không thể tải trang bằng trình duyệt: {e}")),
+            Ok(Ok(_)) => None,
+        };
+        if let Some(msg) = nav_err {
+            if let Some(t) = net_task {
+                t.abort();
+            }
+            return Err(AppError::new(ErrorCode::Network)
+                .with_message(msg)
+                .with_hint("Kiểm tra kết nối mạng hoặc URL.")
+                .with_http_status(502));
+        }
+
+        // Chờ JS của trang tải ảnh (thường sau khi load), rồi chờ thêm để bắt ảnh prefetch trang kế.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        loop {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            if !collected.lock().await.is_empty() || tokio::time::Instant::now() >= deadline {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+
+        let urls = collected.lock().await.clone();
+        if urls.is_empty() {
+            let html = guard.page.content().await.unwrap_or_default();
+            if detect_block_or_gate(&html, 200).is_some() {
+                if let Some(t) = net_task {
+                    t.abort();
+                }
+                return Err(firewall_block_error(&html, 403, url));
+            }
+        }
+        if let Some(t) = net_task {
+            t.abort();
+        }
+        Ok(urls)
+    }
+
     async fn extract_chapter(&self, url: &str) -> Result<BrowserChapterResult, AppError> {
         let domain = clean_site_name(url);
         let guard = self.pool.acquire_domain_page(url).await?;

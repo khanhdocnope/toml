@@ -1157,3 +1157,36 @@ fn pick_gallery_page_image_ignores_repeated_banner_at_index_zero_for_baseline_di
         "must ignore index-0 repeated banner dir and match unique sample dir"
     );
 }
+
+
+#[test]
+fn derive_numeric_pattern_from_sniffed_handles_blob_reader_cdn() {
+    use mangadl_extractors::candidates::derive_numeric_pattern_from_sniffed;
+
+    let base = "https://henread.xyz/304841/92140";
+    // Thứ tự đến của response không theo số (0002 về trước 0001) và có ảnh rác (logo).
+    let sniffed = vec![
+        "https://hentairead.com/wp-content/uploads/site-logo.png".to_string(),
+        format!("{base}/hr_0002.jpg"),
+        format!("{base}/hr_0001.jpg"),
+        format!("{base}/hr_0003.jpg"),
+        format!("{base}/hr_0004.jpg"),
+    ];
+    let pat = derive_numeric_pattern_from_sniffed(&sniffed, 24).expect("phải suy ra được mẫu");
+    assert_eq!(pat.url_for(1, ".jpg"), format!("{base}/hr_0001.jpg"));
+    assert_eq!(pat.url_for(3, ".jpg"), format!("{base}/hr_0003.jpg"));
+    assert_eq!(pat.url_for(24, ".jpg"), format!("{base}/hr_0024.jpg"));
+}
+
+#[test]
+fn derive_numeric_pattern_from_sniffed_requires_consecutive_pair() {
+    use mangadl_extractors::candidates::derive_numeric_pattern_from_sniffed;
+
+    let base = "https://henread.xyz/304841/92140";
+    let gap = vec![format!("{base}/hr_0001.jpg"), format!("{base}/hr_0003.jpg")];
+    assert!(derive_numeric_pattern_from_sniffed(&gap, 24).is_none());
+    assert!(derive_numeric_pattern_from_sniffed(&[], 24).is_none());
+    // Quá ít trang thì không suy mẫu.
+    let two = vec![format!("{base}/hr_0001.jpg"), format!("{base}/hr_0002.jpg")];
+    assert!(derive_numeric_pattern_from_sniffed(&two, 2).is_none());
+}
