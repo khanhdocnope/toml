@@ -57,7 +57,7 @@ jobs:
             choco install nsis -y --no-progress
             $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
           }
-          $ver = "0.1.0"
+          $ver = "0.1.1"
           $cargoToml = Get-Content "rust/app/Cargo.toml" -Raw
           if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
             $ver = $matches[1]
@@ -77,18 +77,6 @@ jobs:
             dist/mangadl.exe
             dist/mangadl-setup.exe
           if-no-files-found: error
-
-      - name: Publish rolling Windows build to GitHub Releases
-        if: "!startsWith(github.ref, 'refs/tags/v')"
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest-windows
-          name: Latest Windows Build (mangadl.exe & Setup)
-          prerelease: true
-          make_latest: "false"
-          files: |
-            dist/mangadl.exe
-            dist/mangadl-setup.exe
 
       - name: Publish GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')

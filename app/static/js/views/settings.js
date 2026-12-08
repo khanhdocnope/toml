@@ -463,7 +463,7 @@ export function mountSettingsView(container) {
       el('h2', { className: 'settings-section-title settings-section-title-spaced', text: 'Cập nhật ứng dụng (GitHub)' }),
       (() => {
         const up = state.appUpdate || {};
-        const curVer = up.current_version || state.health?.version || '2.0.0';
+        const curVer = up.current_version || state.health?.version || '0.1.1';
         const isBusy = Boolean(up.checking || up.downloading);
         const isReady = Boolean(up.ready_to_restart);
 

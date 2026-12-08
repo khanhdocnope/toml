@@ -845,8 +845,10 @@ impl GenericExtractor {
             }
 
             // (2b) HTML chỉ chứa `blob:` (site tự tải ảnh bằng JS rồi tạo blob): không có URL ảnh để suy mẫu.
-            // Mở trang 1 bằng trình duyệt, bắt URL ảnh thật qua mạng rồi suy mẫu số cho cả chương.
-            if let Some(browser) = &ctx.browser
+            // Chỉ mở trình duyệt khi trang 1..2 không trích được ảnh nào từ HTML, tránh chạy chậm/timeout ở trang thường.
+            if samples_0_1[0].is_empty()
+                && samples_0_1[1].is_empty()
+                && let Some(browser) = &ctx.browser
                 && !ctx.is_cancelled()
                 && let Ok(sniffed) = browser.sniff_page_images(&page_urls[0]).await
                 && let Some(pat) = derive_numeric_pattern_from_sniffed(&sniffed, total)

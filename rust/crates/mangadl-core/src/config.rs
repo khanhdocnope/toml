@@ -1,7 +1,7 @@
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
-pub const APP_VERSION: &str = "2.0.0";
+pub const APP_VERSION: &str = "0.1.1";
 pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
 
 #[derive(Debug, Clone)]
