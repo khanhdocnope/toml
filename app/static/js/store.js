@@ -113,6 +113,7 @@ const initialState = {
   view: 'add', // 'add' | 'queue' | 'history' | 'settings'
   theme: getSavedTheme(),
   sseStatus: 'connecting', // 'connecting' | 'connected' | 'reconnecting' | 'error'
+  appUpdate: null,
 
   // Add / Resolve
   urlInput: savedAddScan?.urlInput || '',

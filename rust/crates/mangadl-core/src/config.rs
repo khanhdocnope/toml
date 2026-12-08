@@ -95,5 +95,7 @@ pub fn default_settings(download_dir: &Path) -> Map<String, Value> {
     map.insert("theme".to_string(), json!("system"));
     map.insert("ui_manifest_url".to_string(), json!("https://github.com/khanhdocnope/toml/releases/download/ui-latest/ui-manifest.json"));
     map.insert("ui_auto_sync".to_string(), json!(true));
+    map.insert("app_auto_update".to_string(), json!(true));
+    map.insert("app_update_repo".to_string(), json!("khanhdocnope/toml"));
     map
 }

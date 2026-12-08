@@ -17,7 +17,7 @@ import {
   setState,
   subscribe,
 } from './store.js';
-import { connectEvents, syncJobs } from './events.js';
+import { connectEvents, notifyAppUpdateReady, syncJobs } from './events.js';
 import { mountAddView } from './views/add.js';
 import { mountQueueView } from './views/queue.js';
 import { mountLibraryView } from './views/library.js';
@@ -350,6 +350,17 @@ function init() {
     .then((lib) => {
       const mangas = Array.isArray(lib) ? lib : (lib?.mangas || []);
       setState({ library: mangas, libraryLoaded: true });
+    })
+    .catch(() => {});
+
+  api.getAppUpdateStatus()
+    .then((st) => {
+      if (st) {
+        setState({ appUpdate: st });
+        if (st.ready_to_restart) {
+          notifyAppUpdateReady(st);
+        }
+      }
     })
     .catch(() => {});
 }

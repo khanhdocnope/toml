@@ -226,6 +226,7 @@ mod imp {
         CloseHidden {
             task_id: u64,
         },
+        QuitApp,
     }
 
     #[derive(Clone)]
@@ -246,6 +247,10 @@ mod imp {
                 active_verify: Arc::new(Mutex::new(None)),
                 hidden_sem: Arc::new(Semaphore::new(2)),
             }
+        }
+
+        pub fn request_quit(&self) {
+            let _ = self.proxy.send_event(AppEvent::QuitApp);
         }
 
         pub fn resize_verify(&self, bounds: VerifyBounds) -> bool {
@@ -963,6 +968,14 @@ mod imp {
                     AppEvent::CloseHidden { task_id } => {
                         hidden_slots.remove(&task_id);
                     }
+                    AppEvent::QuitApp => {
+                        verify_slot = None;
+                        hidden_slots.clear();
+                        if let Some(cb) = on_close_opt.take() {
+                            cb();
+                        }
+                        *control_flow = ControlFlow::Exit;
+                    }
                 },
                 _ => {}
             }
@@ -981,6 +994,8 @@ mod imp {
     pub struct WebViewBridge;
 
     impl WebViewBridge {
+        pub fn request_quit(&self) {}
+
         pub fn resize_verify(&self, _bounds: VerifyBounds) -> bool {
             false
         }

@@ -86,6 +86,9 @@ fn main() {
     touch_fallback_log();
     let (paths, cleanup_root) = resolve_app_paths();
     paths.ensure_dirs().expect("creating app directories");
+    if cleanup_root.is_none() {
+        units::app_update::apply_pending_on_startup(&paths.data_dir);
+    }
 
     let web_only = desktop::is_web_only_mode();
 
@@ -120,6 +123,9 @@ fn main() {
             browser_pool,
             downloader.clone(),
         );
+        if cleanup_root.is_none() && !web_only {
+            units::app_update::spawn_startup_check(state.clone());
+        }
         let app = units::router().with_state(state);
 
         let (bind_host, port) = if web_only {
@@ -175,6 +181,8 @@ fn main() {
             .ok();
         if let Some(root) = cleanup_root {
             let _ = std::fs::remove_dir_all(root);
+        } else {
+            units::app_update::apply_pending_on_exit(&paths.data_dir);
         }
     });
 }
@@ -237,6 +245,9 @@ fn run_windows_desktop(paths: AppPaths, cleanup_root: Option<PathBuf>) {
                 wv_bridge,
                 wv_backend,
             );
+            if cleanup_root.is_none() {
+                units::app_update::spawn_startup_check(state.clone());
+            }
             let app = units::router().with_state(state);
 
             let listener = tokio::net::TcpListener::from_std(std_listener)
@@ -264,6 +275,7 @@ fn run_windows_desktop(paths: AppPaths, cleanup_root: Option<PathBuf>) {
         });
     });
 
+    let data_dir_for_exit = data_dir.clone();
     let close_tx_opt = std::sync::Mutex::new(Some(close_tx));
     webview_host::run_desktop_window(
         data_dir,
@@ -279,4 +291,5 @@ fn run_windows_desktop(paths: AppPaths, cleanup_root: Option<PathBuf>) {
     );
 
     let _ = server_thread.join();
+    units::app_update::apply_pending_on_exit(&data_dir_for_exit);
 }
