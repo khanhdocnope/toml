@@ -2,7 +2,7 @@
 Unicode True
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.1.1"
+  !define APP_VERSION "0.1.11"
 !endif
 
 !define APP_NAME "MangaDL"
