@@ -856,32 +856,43 @@ impl GenericExtractor {
             if !static_pair_ok
                 && let Some(browser) = &ctx.browser
                 && !ctx.is_cancelled()
-                && let Ok(sniffed) = browser.sniff_page_images(&page_urls[0]).await
-                && let Some(pat) = derive_numeric_pattern_from_sniffed(&sniffed, total)
-                && let Ok(urls) = resolve_numeric_pattern(
-                    &client,
-                    &headers,
-                    &pat,
-                    total,
-                    &HashMap::new(),
-                    &ctx.host_limiter,
-                )
-                .await
+                && let Ok(mut sniffed) = browser.sniff_page_images(&page_urls[0]).await
             {
-                let mut cdn_hosts = pat.hosts.clone();
-                for h in collect_observed_cdn_hosts(&urls) {
-                    if !cdn_hosts.contains(&h) {
-                        cdn_hosts.push(h);
-                    }
+                let mut pat_opt = derive_numeric_pattern_from_sniffed(&sniffed, total);
+                if pat_opt.is_none()
+                    && page_urls.len() >= 2
+                    && !ctx.is_cancelled()
+                    && let Ok(sniffed2) = browser.sniff_page_images(&page_urls[1]).await
+                {
+                    sniffed.extend(sniffed2);
+                    pat_opt = derive_numeric_pattern_from_sniffed(&sniffed, total);
                 }
-                return GalleryFetchResult {
-                    pages: urls,
-                    derived_gallery: true,
-                    cdn_hosts,
-                    rolling_page_urls: Vec::new(),
-                    resolved_page_samples: Vec::new(),
-                    failed: false,
-                };
+                if let Some(pat) = pat_opt
+                    && let Ok(urls) = resolve_numeric_pattern(
+                        &client,
+                        &headers,
+                        &pat,
+                        total,
+                        &HashMap::new(),
+                        &ctx.host_limiter,
+                    )
+                    .await
+                {
+                    let mut cdn_hosts = pat.hosts.clone();
+                    for h in collect_observed_cdn_hosts(&urls) {
+                        if !cdn_hosts.contains(&h) {
+                            cdn_hosts.push(h);
+                        }
+                    }
+                    return GalleryFetchResult {
+                        pages: urls,
+                        derived_gallery: true,
+                        cdn_hosts,
+                        rolling_page_urls: Vec::new(),
+                        resolved_page_samples: Vec::new(),
+                        failed: false,
+                    };
+                }
             }
 
             // (3) Chế độ cuốn chiếu: chỉ bật khi trang 1..2 thật sự có ảnh khác nhau; ngược lại cắt sớm tránh spam 404/ảnh trùng.
@@ -896,7 +907,7 @@ impl GenericExtractor {
                         initial_pages.push(u2);
                     }
                 }
-                if initial_pages.len() == 2 && initial_pages[0] == initial_pages[1] {
+                if initial_pages.is_empty() || (initial_pages.len() == 2 && initial_pages[0] == initial_pages[1]) {
                     return GalleryFetchResult::default();
                 }
                 let cdn_hosts = collect_observed_cdn_hosts(&initial_pages);

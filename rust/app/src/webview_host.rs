@@ -20,9 +20,9 @@ mod imp {
     use mangadl_core::DEFAULT_USER_AGENT;
     use mangadl_core::errors::{AppError, ErrorCode};
     use mangadl_extractors::candidates::{
-        derive_gallery_image_urls, derive_numeric_pattern, extract_embedded_image_list,
-        extract_gallery_thumbnail_extensions, extract_paged_gallery_candidates,
-        filter_repeated_warning_images,
+        derive_gallery_image_urls, derive_numeric_pattern, derive_numeric_pattern_from_sniffed,
+        extract_embedded_image_list, extract_gallery_thumbnail_extensions,
+        extract_paged_gallery_candidates, filter_repeated_warning_images,
     };
     use mangadl_extractors::classifier::{
         PageKind, browser_result_from_classification, classify_html,
@@ -623,6 +623,172 @@ mod imp {
 
             inspect_fn(html, final_url, title)
         }
+
+        async fn sniff_hidden_images(
+            &self,
+            url: &str,
+            cookies: &CookieStore,
+        ) -> Result<Vec<String>, AppError> {
+            let _permit = self.hidden_sem.acquire().await.map_err(|_| {
+                AppError::new(ErrorCode::BrowserMissing)
+                    .with_detail("Hidden WebView semaphore closed")
+            })?;
+            let task_id = self.next_id.fetch_add(1, Ordering::SeqCst);
+            let domain = clean_site_name(url);
+
+            struct CloseHiddenGuard<'a> {
+                proxy: &'a EventLoopProxy<AppEvent>,
+                task_id: u64,
+            }
+            impl Drop for CloseHiddenGuard<'_> {
+                fn drop(&mut self) {
+                    let _ = self.proxy.send_event(AppEvent::CloseHidden {
+                        task_id: self.task_id,
+                    });
+                }
+            }
+            let _guard = CloseHiddenGuard {
+                proxy: &self.proxy,
+                task_id,
+            };
+
+            let (rtx, rrx) = oneshot::channel();
+            self.proxy
+                .send_event(AppEvent::OpenHidden {
+                    task_id,
+                    url: url.to_string(),
+                    domain: domain.clone(),
+                    cookies: cookies.clone(),
+                    ready_tx: rtx,
+                })
+                .map_err(|_| {
+                    AppError::new(ErrorCode::BrowserMissing)
+                        .with_message("WebView2 event loop đã đóng.")
+                })?;
+            rrx.await
+                .map_err(|_| AppError::new(ErrorCode::BrowserMissing))??;
+
+            let mut final_url = url.to_string();
+            let mut title = String::new();
+            let load_deadline = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < load_deadline {
+                let (etx, erx) = oneshot::channel();
+                let script = "JSON.stringify({ready:document.readyState,url:location.href||'',title:document.title||'',len:(document.documentElement?document.documentElement.innerHTML.length:0)})".to_string();
+                if self
+                    .proxy
+                    .send_event(AppEvent::EvalHidden {
+                        task_id,
+                        script,
+                        reply_tx: etx,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                if let Ok(Some(js_rx)) = erx.await
+                    && let Ok(Ok(raw)) =
+                        tokio::time::timeout(Duration::from_secs(3), js_rx).await
+                {
+                    let v = decode_script_json(&raw);
+                    let ready = v["ready"].as_str().unwrap_or("");
+                    let len = v["len"].as_u64().unwrap_or(0);
+                    if let Some(u) = v["url"].as_str().filter(|s| !s.is_empty() && *s != "about:blank") {
+                        final_url = u.to_string();
+                    }
+                    if let Some(t) = v["title"].as_str() {
+                        title = t.to_string();
+                    }
+                    if (ready == "complete" || ready == "interactive") && len > 200 {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(350)).await;
+            }
+
+            // Chờ JS của trang tải ảnh qua Fetch/XHR (và prefetch trang kế) rồi thu thập URL từ PerformanceResourceTiming.
+            let collect_script = r#"(() => {
+                const out = [];
+                const seen = new Set();
+                const push = (u) => {
+                    if (typeof u === 'string' && /^https?:/i.test(u) && !seen.has(u)) {
+                        seen.add(u);
+                        out.push(u);
+                    }
+                };
+                try {
+                    for (const e of performance.getEntriesByType('resource')) {
+                        push(e && e.name);
+                    }
+                } catch (_) {}
+                try {
+                    for (const img of document.images) {
+                        push(img.currentSrc || img.src);
+                    }
+                } catch (_) {}
+                return JSON.stringify(out);
+            })()"#.to_string();
+
+            let mut latest_urls: Vec<String> = Vec::new();
+            let min_wait = Instant::now() + Duration::from_millis(1200);
+            let sniff_deadline = Instant::now() + Duration::from_secs(6);
+            loop {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                let (etx, erx) = oneshot::channel();
+                if self
+                    .proxy
+                    .send_event(AppEvent::EvalHidden {
+                        task_id,
+                        script: collect_script.clone(),
+                        reply_tx: etx,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                if let Ok(Some(js_rx)) = erx.await
+                    && let Ok(Ok(raw)) =
+                        tokio::time::timeout(Duration::from_secs(3), js_rx).await
+                {
+                    let v = decode_script_json(&raw);
+                    if let Some(arr) = v.as_array() {
+                        latest_urls = arr
+                            .iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect();
+                    }
+                }
+                if Instant::now() >= min_wait && derive_numeric_pattern_from_sniffed(&latest_urls, 3).is_some() {
+                    break;
+                }
+                if Instant::now() >= sniff_deadline {
+                    break;
+                }
+            }
+
+            if latest_urls.is_empty() {
+                let (etx, erx) = oneshot::channel();
+                if self
+                    .proxy
+                    .send_event(AppEvent::EvalHidden {
+                        task_id,
+                        script: "document.documentElement?document.documentElement.outerHTML:''".to_string(),
+                        reply_tx: etx,
+                    })
+                    .is_ok()
+                    && let Ok(Some(js_rx)) = erx.await
+                    && let Ok(Ok(raw)) = tokio::time::timeout(Duration::from_secs(3), js_rx).await
+                {
+                    let html = decode_script_json(&raw).as_str().unwrap_or("").to_string();
+                    if detect_block_or_gate(&html, 200).is_some()
+                        || has_cloudflare_marker(&html, &title, &final_url)
+                    {
+                        return Err(firewall_block_error(&html, 403, &final_url));
+                    }
+                }
+            }
+
+            Ok(latest_urls)
+        }
     }
 
     pub struct WebView2Backend {
@@ -642,6 +808,10 @@ mod imp {
             self.bridge
                 .run_hidden_eval(url, &self.cookies, 0, |html, final_url, _| Ok((html, final_url)))
                 .await
+        }
+
+        async fn sniff_page_images(&self, url: &str) -> Result<Vec<String>, AppError> {
+            self.bridge.sniff_hidden_images(url, &self.cookies).await
         }
 
         async fn extract_chapter(&self, url: &str) -> Result<BrowserChapterResult, AppError> {
@@ -691,6 +861,11 @@ mod imp {
                                 derive_gallery_image_urls(&c1, &c2, gallery.total_pages, Some(&exts))
                             {
                                 resolved_gallery = Some((d, true));
+                            } else if let Ok(sniffed) = self.sniff_page_images(&gallery.page_urls[0]).await
+                                && let Some(pat) = derive_numeric_pattern_from_sniffed(&sniffed, gallery.total_pages)
+                            {
+                                let built = pat.build_urls(gallery.total_pages, Some(&exts), &pat.ext_default);
+                                resolved_gallery = Some((built, true));
                             } else {
                                 let f = filter_repeated_warning_images(&[c1, c2]);
                                 if !f.is_empty() {
