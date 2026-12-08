@@ -845,9 +845,15 @@ impl GenericExtractor {
             }
 
             // (2b) HTML chỉ chứa `blob:` (site tự tải ảnh bằng JS rồi tạo blob): không có URL ảnh để suy mẫu.
-            // Chỉ mở trình duyệt khi trang 1..2 không trích được ảnh nào từ HTML, tránh chạy chậm/timeout ở trang thường.
-            if samples_0_1[0].is_empty()
-                && samples_0_1[1].is_empty()
+            // Chỉ mở trình duyệt khi HTML tĩnh của trang 1..2 không cho ra được HAI ảnh khác nhau (đúng điều kiện
+            // mà chế độ cuốn chiếu cần để khởi tạo). Không dùng "mẫu rỗng": trang blob vẫn có thể chứa vài ảnh
+            // phụ (banner/thumbnail) làm mẫu không rỗng, khi đó cuốn chiếu bật lên và các trang sau báo NO_IMAGES.
+            let static_pair_ok = {
+                let p1 = pick_gallery_page_image(1, &samples_0_1[0], &samples_0_1[1..]);
+                let p2 = pick_gallery_page_image(2, &samples_0_1[1], &samples_0_1[..1]);
+                matches!((&p1, &p2), (Some(a), Some(b)) if a != b)
+            };
+            if !static_pair_ok
                 && let Some(browser) = &ctx.browser
                 && !ctx.is_cancelled()
                 && let Ok(sniffed) = browser.sniff_page_images(&page_urls[0]).await
