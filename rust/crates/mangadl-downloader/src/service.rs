@@ -1806,22 +1806,25 @@ impl DownloaderService {
             let final_done = final_rows.iter().filter(|r| r.status == "done").count() as i64;
             let final_failed = final_rows.iter().filter(|r| r.status == "failed").count() as i64;
 
-            if final_done == 0 && final_failed > 0 {
+            // Chặn xuất file khi còn ảnh thất bại: không cho export CBZ/ZIP/PDF thiếu trang.
+            if final_failed > 0 {
                 let (code, msg) = first_error
                     .lock()
                     .await
                     .clone()
-                    .unwrap_or_else(|| ("NETWORK".into(), "Tất cả ảnh trong chapter đều tải thất bại.".into()));
+                    .unwrap_or_else(|| ("NETWORK".into(), "Có ảnh tải thất bại.".into()));
                 if let Some(updated) = self
                     .db
                     .update_job(
                         job_id,
                         JobPatch {
                             status: Some("failed".into()),
-                            done_images: Some(0),
+                            done_images: Some(final_done),
                             failed_images: Some(final_failed),
                             error_code: Patch::Set(code.clone()),
-                            error_message: Patch::Set(msg.clone()),
+                            error_message: Patch::Set(format!(
+                                "{final_failed} ảnh tải thất bại, đã chặn xuất file."
+                            )),
                             finished_at: Patch::Set(now_iso()),
                             ..Default::default()
                         },
@@ -1830,8 +1833,15 @@ impl DownloaderService {
                     .ok()
                     .flatten()
                 {
-                    self.log_job(job_id, "error", format!("Chapter thất bại: {code} - {msg}"))
-                        .await;
+                    self.log_job(
+                        job_id,
+                        "error",
+                        format!(
+                            "Chặn xuất file: {code} - {msg} ({final_done}/{})",
+                            final_rows.len()
+                        ),
+                    )
+                    .await;
                     if let Some(e) = self.enrich_job(Some(updated)).await {
                         self.emit_job(&e, true).await;
                     }
