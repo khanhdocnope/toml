@@ -1000,6 +1000,19 @@ pub fn find_start_reading_link(doc: &Html, current_url: &str) -> Option<String> 
 }
 
 pub fn filter_repeated_warning_images(per_page_candidates: &[Vec<String>]) -> Vec<String> {
+    filter_repeated_warning_images_slots(per_page_candidates)
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// Same as `filter_repeated_warning_images` but preserves page slots:
+/// returns `Vec<Option<String>>` where position `i` corresponds to input page `i` (0-based).
+/// `None` means that page had no usable image after filtering — callers can thus keep
+/// the correct `idx` for every page instead of compressing away missing ones.
+pub fn filter_repeated_warning_images_slots(
+    per_page_candidates: &[Vec<String>],
+) -> Vec<Option<String>> {
     if per_page_candidates.is_empty() {
         return Vec::new();
     }
@@ -1012,12 +1025,13 @@ pub fn filter_repeated_warning_images(per_page_candidates: &[Vec<String>]) -> Ve
     }
 
     let multi_page = per_page_candidates.len() >= 2;
-    let mut selected = Vec::new();
+    let mut selected: Vec<Option<String>> = Vec::with_capacity(per_page_candidates.len());
     let mut seen = HashSet::new();
 
     for (idx, urls) in per_page_candidates.iter().enumerate() {
         let page_idx = idx + 1;
         if urls.is_empty() {
+            selected.push(None);
             continue;
         }
         let unique_to_page: Vec<&String> = urls
@@ -1046,7 +1060,9 @@ pub fn filter_repeated_warning_images(per_page_candidates: &[Vec<String>]) -> Ve
         }
         let picked = chosen.unwrap_or_else(|| pool[0].clone());
         if seen.insert(picked.clone()) {
-            selected.push(picked);
+            selected.push(Some(picked));
+        } else {
+            selected.push(None);
         }
     }
     selected
@@ -1708,29 +1724,17 @@ pub fn extract_image_candidates(html: &str, base_url: &str) -> CandidatesResult 
     }
 
     let mut best_score = 0.0;
-    let mut second_score = 0.0;
     let mut filtered_items = Vec::new();
 
-    for (idx, (score, _, items)) in scored.iter().enumerate() {
+    // Merge TẤT CẢ các cluster có score > 0 thay vì chỉ lấy cluster top-1.
+    // Điều này tránh việc mất ảnh khi chapter chia ảnh ra nhiều block DOM/host khác nhau.
+    for (score, _, items) in &scored {
         if *score <= 0.0 {
             break;
         }
         let kept = keep_valid_items(items);
-        if kept.is_empty() {
-            continue;
-        }
-        best_score = *score;
-        filtered_items = kept;
-        for (next_score, _, next_items) in &scored[idx + 1..] {
-            if *next_score <= 0.0 {
-                break;
-            }
-            if !keep_valid_items(next_items).is_empty() {
-                second_score = *next_score;
-                break;
-            }
-        }
-        break;
+        filtered_items.extend(kept);
+        best_score = best_score.max(*score);
     }
 
     if filtered_items.is_empty() {
@@ -1758,8 +1762,9 @@ pub fn extract_image_candidates(html: &str, base_url: &str) -> CandidatesResult 
         2 => 0.45,
         _ => {
             let s1 = best_score.max(0.0);
-            let s2 = second_score.max(0.0);
-            let margin = if s2 > 0.0 { (s1 - s2) / (s1 + 1.0) } else { 1.0 };
+            // Tất cả cluster dương đã được gộp nên không có cluster đối thủ (second_score = 0),
+            // margin = 1.0 khi có ít nhất 1 cluster hợp lệ.
+            let margin = if s1 > 0.0 { 1.0 } else { 0.0 };
             let size_factor = 0.7 + 0.3 * (n as f64 / 5.0).min(1.0);
             let raw = (0.55 + 0.45 * margin) * size_factor;
             ((raw.clamp(0.0, 1.0)) * 1000.0).round() / 1000.0

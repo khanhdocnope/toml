@@ -2,7 +2,8 @@ use axum::{Router, response::Html as AxumHtml, routing::get};
 use mangadl_cookies::CookieStore;
 use mangadl_extractors::candidates::{
     derive_gallery_image_urls, detect_paged_gallery, extract_gallery_thumbnail_extensions, find_start_reading_link,
-    extract_image_candidates, filter_repeated_warning_images, is_banner_aspect_ratio,
+    extract_image_candidates, filter_repeated_warning_images, filter_repeated_warning_images_slots,
+    is_banner_aspect_ratio,
 };
 use mangadl_extractors::{ExtractorContext, GenericExtractor, MangaDexExtractor, is_cloudflare_challenge};
 use scraper::Html;
@@ -95,6 +96,29 @@ fn paged_gallery_and_warning_filtering() {
             "https://i.example.test/galleries/436247/3.jpg",
         ]
     );
+
+    // Slot-based filter: giữ nguyên chỉ số trang, trang rỗng → None, không nén danh sách.
+    let filtered_slots = filter_repeated_warning_images_slots(&[
+        vec!["https://i.example.test/galleries/436247/1.jpg".into()],
+        vec![], // trang 2 không có ảnh dùng được
+        vec!["https://i.example.test/galleries/436247/3.jpg".into()],
+    ]);
+    assert_eq!(
+        filtered_slots,
+        vec![
+            Some("https://i.example.test/galleries/436247/1.jpg".to_string()),
+            None,
+            Some("https://i.example.test/galleries/436247/3.jpg".to_string()),
+        ]
+    );
+
+    // Tất cả trang rỗng → toàn bộ None.
+    let all_empty = filter_repeated_warning_images_slots(&[vec![], vec![]]);
+    assert_eq!(all_empty, vec![None, None]);
+
+    // Một trang duy nhất, có ảnh → Some.
+    let single = filter_repeated_warning_images_slots(&[vec!["https://i.example.test/solo.jpg".into()]]);
+    assert_eq!(single, vec![Some("https://i.example.test/solo.jpg".to_string())]);
 
     let mut expected_exts = HashMap::new();
     expected_exts.insert(1, ".jpg".to_string());
