@@ -3,7 +3,8 @@ use crate::candidates::{
     derive_gallery_image_urls, derive_numeric_pattern, derive_numeric_pattern_from_sniffed,
     detect_paged_gallery,
     extract_embedded_image_list, extract_gallery_thumbnail_extensions,
-    extract_paged_gallery_candidates, filter_repeated_warning_images, pick_gallery_page_image,
+    extract_paged_gallery_candidates, filter_repeated_warning_images,
+    filter_repeated_warning_images_slots, pick_gallery_page_image,
     rewrite_url_host,
 };
 use crate::classifier::{PageClassification, PageKind, classify_page};
@@ -794,6 +795,8 @@ impl GenericExtractor {
                         rolling_page_urls: Vec::new(),
                         resolved_page_samples: Vec::new(),
                         failed: false,
+                        page_count: total,
+                        missing_indices: Vec::new(),
                     };
                 }
             }
@@ -824,6 +827,8 @@ impl GenericExtractor {
                             rolling_page_urls: Vec::new(),
                             resolved_page_samples: Vec::new(),
                             failed: false,
+                            page_count: total,
+                            missing_indices: Vec::new(),
                         };
                     }
                     Err(v) => verdict = v,
@@ -841,6 +846,8 @@ impl GenericExtractor {
                     rolling_page_urls: Vec::new(),
                     resolved_page_samples: Vec::new(),
                     failed: false,
+                    page_count: total,
+                    missing_indices: Vec::new(),
                 };
             }
 
@@ -891,6 +898,8 @@ impl GenericExtractor {
                         rolling_page_urls: Vec::new(),
                         resolved_page_samples: Vec::new(),
                         failed: false,
+                        page_count: total,
+                        missing_indices: Vec::new(),
                     };
                 }
             }
@@ -918,6 +927,8 @@ impl GenericExtractor {
                     rolling_page_urls: page_urls.to_vec(),
                     resolved_page_samples: samples_0_1,
                     failed: false,
+                    page_count: page_urls.len(),
+                    missing_indices: Vec::new(),
                 };
             }
             if samples_0_1[0].is_empty() && samples_0_1[1].is_empty() {
@@ -945,18 +956,27 @@ impl GenericExtractor {
         }
 
         let guard = per_page.lock().await;
-        let filtered = filter_repeated_warning_images(&guard);
-        if filtered.is_empty() {
+        let total_pages = guard.len();
+        let filtered_slots = filter_repeated_warning_images_slots(&guard);
+        let missing_indices: Vec<usize> = filtered_slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| if o.is_none() { Some(i + 1) } else { None })
+            .collect();
+        let pages: Vec<String> = filtered_slots.into_iter().flatten().collect();
+        if pages.is_empty() {
             GalleryFetchResult::default()
         } else {
-            let cdn_hosts = collect_observed_cdn_hosts(&filtered);
+            let cdn_hosts = collect_observed_cdn_hosts(&pages);
             GalleryFetchResult {
-                pages: filtered,
+                pages,
                 derived_gallery: false,
                 cdn_hosts,
                 rolling_page_urls: Vec::new(),
                 resolved_page_samples: Vec::new(),
                 failed: false,
+                page_count: total_pages,
+                missing_indices,
             }
         }
     }
@@ -1390,6 +1410,8 @@ impl GenericExtractor {
         let mut doc_title = None;
         let mut empty_js = false;
         let mut declared_total_pages = None;
+        let mut total_expected_pages: Option<usize> = None;
+        let mut failed_page_indices: Vec<usize> = Vec::new();
 
         if !cf_blocked {
             let (cls, exts_opt, empty_shell, title_opt) = {
@@ -1458,6 +1480,12 @@ impl GenericExtractor {
                         cdn_hosts = g_res.cdn_hosts;
                         rolling_page_urls = g_res.rolling_page_urls;
                         resolved_page_samples = g_res.resolved_page_samples;
+                        total_expected_pages = if g_res.page_count > 0 {
+                            Some(g_res.page_count)
+                        } else {
+                            None
+                        };
+                        failed_page_indices = g_res.missing_indices;
                     } else {
                         cand_res.reading_mode = "paged".to_string();
                     }
@@ -1472,9 +1500,12 @@ impl GenericExtractor {
         let have_rolling = !rolling_page_urls.is_empty();
         let suspicious_single =
             !have_rolling && cand_res.pages.len() <= 2 && declared_total_pages.is_some_and(|t| t >= 3);
+        let missing_declared = declared_total_pages
+            .is_some_and(|t| !have_rolling && cand_res.pages.len() < t);
         let need_browser = cf_blocked
             || empty_js
             || suspicious_single
+            || missing_declared
             || (!have_rolling && (cand_res.pages.len() < 3 || cand_res.confidence < 0.5));
         let mut pw_title = None;
 
@@ -1491,6 +1522,8 @@ impl GenericExtractor {
                             cand_res.confidence = pw_res.confidence;
                             cand_res.reading_mode = pw_res.reading_mode;
                             derived_gallery = pw_res.derived_gallery;
+                            total_expected_pages = Some(pw_res.pages.len());
+                            failed_page_indices.clear();
                             if !pw_res.final_url.is_empty() {
                                 final_url = pw_res.final_url;
                             }
@@ -1543,6 +1576,8 @@ impl GenericExtractor {
             cdn_hosts,
             gallery_page_urls: rolling_page_urls,
             resolved_page_samples,
+            total_expected_pages,
+            failed_page_indices,
         })
     }
 }
@@ -1554,6 +1589,10 @@ pub struct GalleryFetchResult {
     pub rolling_page_urls: Vec<String>,
     pub resolved_page_samples: Vec<Vec<String>>,
     pub failed: bool,
+    /// Tổng số trang dự kiến (by page_urls.len() hoặc declared total).
+    pub page_count: usize,
+    /// Chỉ số trang (1-based) không có ảnh dùng được sau khi lọc.
+    pub missing_indices: Vec<usize>,
 }
 
 impl Default for GalleryFetchResult {
@@ -1565,6 +1604,8 @@ impl Default for GalleryFetchResult {
             rolling_page_urls: Vec::new(),
             resolved_page_samples: Vec::new(),
             failed: true,
+            page_count: 0,
+            missing_indices: Vec::new(),
         }
     }
 }

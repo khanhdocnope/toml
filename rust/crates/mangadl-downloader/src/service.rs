@@ -1226,7 +1226,13 @@ impl DownloaderService {
                 initial_rolling_samples = chapter_pages.resolved_page_samples.clone();
                 rolling_page_urls = chapter_pages.gallery_page_urls.clone();
 
-                let db_urls = if !rolling_page_urls.is_empty() {
+                let total_expected = chapter_pages
+                    .total_expected_pages
+                    .unwrap_or(chapter_pages.pages.len());
+                let failed_set: std::collections::HashSet<usize> =
+                    chapter_pages.failed_page_indices.iter().copied().collect();
+
+                let db_images = if !rolling_page_urls.is_empty() {
                     self.log_job(
                         job_id,
                         "info",
@@ -1248,6 +1254,8 @@ impl DownloaderService {
                                 .cloned()
                                 .unwrap_or_else(|| format!("{GALLERY_PAGE_PREFIX}{page_u}"))
                         })
+                        .enumerate()
+                        .map(|(i, url)| ((i + 1) as i64, url, "pending"))
                         .collect::<Vec<_>>()
                 } else {
                     if allow_ext_fallback && chapter_pages.pages.len() > 1 {
@@ -1272,14 +1280,26 @@ impl DownloaderService {
                         )
                         .await;
                     }
-                    chapter_pages.pages
+                    let mut db_images: Vec<(i64, String, &str)> = Vec::with_capacity(total_expected);
+                    let mut resolved_iter = chapter_pages.pages.iter();
+                    for idx in 1..=total_expected {
+                        if failed_set.contains(&idx) {
+                            db_images.push((idx as i64, format!("{GALLERY_PAGE_PREFIX}{idx}"), "failed"));
+                        } else if let Some(url) = resolved_iter.next() {
+                            db_images.push((idx as i64, url.clone(), "pending"));
+                        } else {
+                            // Hết ảnh đã resolve nhưng vẫn chưa hết trang dự kiến → đánh failed
+                            db_images.push((idx as i64, format!("{GALLERY_PAGE_PREFIX}{idx}"), "failed"));
+                        }
+                    }
+                    db_images
                 };
 
                 for (k, v) in chapter_pages.headers {
                     req_headers.insert(k, v);
                 }
 
-                let _ = self.db.replace_job_images(job_id, db_urls).await;
+                let _ = self.db.replace_job_images_full(job_id, db_images).await;
                 let out_str = series_dir.to_string_lossy().into_owned();
                 if let Some(updated) = self
                     .db

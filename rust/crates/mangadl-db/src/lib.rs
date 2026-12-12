@@ -678,6 +678,34 @@ impl Database {
         .await
     }
 
+    /// Thay thế toàn bộ ảnh của job với chỉ số (`idx`) và trạng thái (`status`) tùy chỉnh.
+    /// Dùng để giữ nguyên `idx` theo thứ tự trang khi có trang thiếu (failed row).
+    pub async fn replace_job_images_full(
+        &self,
+        job_id: i64,
+        images: Vec<(i64, String, &str)>,
+    ) -> DbResult<()> {
+        self.run_blocking(move |conn, _| {
+            let tx = conn.transaction()?;
+            tx.execute("DELETE FROM images WHERE job_id = ?", params![job_id])?;
+            {
+                let mut stmt = tx.prepare(
+                    "INSERT INTO images (job_id, idx, url, status) VALUES (?, ?, ?, ?)",
+                )?;
+                for (idx, url, status) in images {
+                    stmt.execute(params![job_id, idx, url, status])?;
+                }
+            }
+            tx.execute(
+                "UPDATE jobs SET total_images = ?, done_images = 0, failed_images = 0 WHERE id = ?",
+                params![images.len() as i64, job_id],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn update_image(
         &self,
         job_id: i64,

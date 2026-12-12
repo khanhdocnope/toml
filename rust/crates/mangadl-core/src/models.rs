@@ -48,4 +48,10 @@ pub struct ChapterPages {
     /// Candidate image lists observed during initial page 1..2 probe (used to filter repeated banners).
     #[serde(default)]
     pub resolved_page_samples: Vec<Vec<String>>,
+    /// Tổng số trang dự kiến (dùng cho chế độ non-rolling: so sánh với pages.len() để phát hiện thiếu).
+    #[serde(default)]
+    pub total_expected_pages: Option<usize>,
+    /// Chỉ số trang (1-based) không có ảnh để downloader tạo row `failed` (dùng cho non-rolling).
+    #[serde(default)]
+    pub failed_page_indices: Vec<usize>,
 }
