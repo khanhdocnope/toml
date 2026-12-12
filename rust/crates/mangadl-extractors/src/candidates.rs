@@ -1723,7 +1723,7 @@ pub fn extract_image_candidates(html: &str, base_url: &str) -> CandidatesResult 
         };
     }
 
-    let mut best_score = 0.0;
+    let mut best_score: f64 = 0.0;
     let mut filtered_items = Vec::new();
 
     // Merge TẤT CẢ các cluster có score > 0 thay vì chỉ lấy cluster top-1.

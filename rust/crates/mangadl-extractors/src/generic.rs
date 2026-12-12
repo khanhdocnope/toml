@@ -3,8 +3,8 @@ use crate::candidates::{
     derive_gallery_image_urls, derive_numeric_pattern, derive_numeric_pattern_from_sniffed,
     detect_paged_gallery,
     extract_embedded_image_list, extract_gallery_thumbnail_extensions,
-    extract_paged_gallery_candidates, filter_repeated_warning_images,
-    filter_repeated_warning_images_slots, pick_gallery_page_image,
+    extract_paged_gallery_candidates, filter_repeated_warning_images_slots,
+    pick_gallery_page_image,
     rewrite_url_host,
 };
 use crate::classifier::{PageClassification, PageKind, classify_page};
@@ -1518,11 +1518,12 @@ impl GenericExtractor {
                                 || pw_res.pages.len() > cand_res.pages.len()
                                 || pw_res.confidence > cand_res.confidence)
                         {
+                            let pw_pages_len = pw_res.pages.len();
                             cand_res.pages = pw_res.pages;
                             cand_res.confidence = pw_res.confidence;
                             cand_res.reading_mode = pw_res.reading_mode;
                             derived_gallery = pw_res.derived_gallery;
-                            total_expected_pages = Some(pw_res.pages.len());
+                            total_expected_pages = Some(pw_pages_len);
                             failed_page_indices.clear();
                             if !pw_res.final_url.is_empty() {
                                 final_url = pw_res.final_url;
