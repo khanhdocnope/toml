@@ -685,6 +685,12 @@ impl Database {
         job_id: i64,
         images: Vec<(i64, String, &str)>,
     ) -> DbResult<()> {
+        // Closure chạy trên thread khác (`'static`): chuyển `&str` thành `String` và chốt tổng trước khi move.
+        let images: Vec<(i64, String, String)> = images
+            .into_iter()
+            .map(|(idx, url, status)| (idx, url, status.to_string()))
+            .collect();
+        let total = images.len() as i64;
         self.run_blocking(move |conn, _| {
             let tx = conn.transaction()?;
             tx.execute("DELETE FROM images WHERE job_id = ?", params![job_id])?;
@@ -698,7 +704,7 @@ impl Database {
             }
             tx.execute(
                 "UPDATE jobs SET total_images = ?, done_images = 0, failed_images = 0 WHERE id = ?",
-                params![images.len() as i64, job_id],
+                params![total, job_id],
             )?;
             tx.commit()?;
             Ok(())
