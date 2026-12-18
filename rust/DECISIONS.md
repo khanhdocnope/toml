@@ -53,3 +53,9 @@ Status: accepted (2026-11-26)
 Context: User requested end-to-end execution through lift to pure Rust binary before stopping for final review.
 Decision: Port continuously across Wave 1 (core models/DB/cookies/validate/exporter/library) → Wave 2 (extractors/candidates/CDP browser) → Wave 3 (downloader queue/API routes/SSE/launcher) → `app lift`, keeping `rust/MAP.md` and `app replay` green at every step.
 Consequences: Every wired unit is verified incrementally via unit tests + `app replay`.
+
+## ADR-010: localStorage Beside Cookies (`<domain>.localstorage`)
+Status: accepted (2026-12-18)
+Context: Some sites (e.g. 18+ gated webtoon/scroll readers) keep the login token in `localStorage`, not in cookies, so saved cookies alone never restore the session.
+Decision: Store per-domain `localStorage` as a flat `{key: value}` JSON object in `data/cookies/<domain>.localstorage` (additive; existing `<domain>.json` / `<domain>.ua.txt` are untouched, `www.` stripped). It is replayed by an init script injected before page JS (CDP `Page.addScriptToEvaluateOnNewDocument`, WebView2 `with_initialization_script`), guarded to the same site, and re-applied only when the saved data changes. Captured on "Hoàn tất" in both verify browsers, and written back after CDP page use so rotated tokens survive. `POST /api/cookies` accepts an optional `local_storage` (and auto-detects `localStorage` / Playwright `origins` inside `content`); `GET /api/cookies` adds `local_storage_count` only when non-zero, keeping the original response contract.
+Consequences: Token-in-localStorage logins work for downloads. sessionStorage and IndexedDB are not covered.

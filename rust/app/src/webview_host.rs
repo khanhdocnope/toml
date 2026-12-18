@@ -16,7 +16,9 @@ mod imp {
     use base64::Engine;
     use mangadl_browser::VerifyOutcome;
     use mangadl_browser::pool::has_cloudflare_marker;
-    use mangadl_cookies::{CookieEntry, CookieStore};
+    use mangadl_cookies::{
+        CookieEntry, CookieStore, DUMP_LOCAL_STORAGE_JS, LocalStorageMap, parse_local_storage_dump,
+    };
     use mangadl_core::DEFAULT_USER_AGENT;
     use mangadl_core::errors::{AppError, ErrorCode};
     use mangadl_extractors::candidates::{
@@ -355,6 +357,7 @@ mod imp {
 
             let deadline = Instant::now() + Duration::from_secs(timeout_sec.clamp(15, 600));
             let mut last_entries: Vec<CookieEntry> = Vec::new();
+            let mut last_local_storage = LocalStorageMap::new();
             let mut verified_ua = DEFAULT_USER_AGENT.to_string();
             let mut saw_clean_page = false;
             let mut manual_finish = false;
@@ -380,6 +383,28 @@ mod imp {
                         let entries = from_wry_cookies(raw_cookies, &domain);
                         if !entries.is_empty() {
                             last_entries = entries;
+                        }
+                    }
+                    // Đọc localStorage lần cuối (đăng nhập bằng token lưu ở localStorage).
+                    let (ptx, prx) = oneshot::channel();
+                    if self
+                        .proxy
+                        .send_event(AppEvent::ProbeVerify {
+                            session_id,
+                            target_url: url.to_string(),
+                            reply_tx: ptx,
+                        })
+                        .is_ok()
+                        && let Ok(Some(probe)) = prx.await
+                        && let Ok(Ok(raw_js)) =
+                            tokio::time::timeout(Duration::from_secs(2), probe.js_rx).await
+                    {
+                        let v = decode_script_json(&raw_js);
+                        if let Some(ls_raw) = v["ls"].as_str() {
+                            let items = parse_local_storage_dump(ls_raw, &domain);
+                            if !items.is_empty() {
+                                last_local_storage = items;
+                            }
                         }
                     }
                     break;
@@ -410,6 +435,12 @@ mod imp {
                         let title = v["title"].as_str().unwrap_or("");
                         let cur_url = v["url"].as_str().unwrap_or("");
                         let ua = v["ua"].as_str().unwrap_or("").trim();
+                        if let Some(ls_raw) = v["ls"].as_str() {
+                            let items = parse_local_storage_dump(ls_raw, &domain);
+                            if !items.is_empty() {
+                                last_local_storage = items;
+                            }
+                        }
                         let html_len = v["htmlLen"].as_u64().unwrap_or(0);
                         let text = v["text"].as_str().unwrap_or("");
                         if !ua.is_empty() {
@@ -436,7 +467,9 @@ mod imp {
             }
 
             let has_cf = last_entries.iter().any(|c| c.name == "cf_clearance");
-            let ok = has_cf || (manual_finish && (saw_clean_page || !last_entries.is_empty()));
+            let ok = has_cf
+                || (manual_finish
+                    && (saw_clean_page || !last_entries.is_empty() || !last_local_storage.is_empty()));
             if !ok {
                 if manual_finish {
                     return Err(AppError::new(ErrorCode::CloudflareChallenge)
@@ -461,6 +494,9 @@ mod imp {
             };
             if !verified_ua.is_empty() {
                 let _ = cookies.save_domain_user_agent(&domain, &verified_ua);
+            }
+            if !last_local_storage.is_empty() {
+                let _ = cookies.merge_local_storage(&domain, &last_local_storage);
             }
 
             Ok(VerifyOutcome {
@@ -1019,12 +1055,16 @@ mod imp {
                     } => {
                         verify_slot = None;
                         let rect = compute_rect(&window, bounds.as_ref());
-                        match WebViewBuilder::new_with_web_context(&mut web_ctx)
+                        let mut builder = WebViewBuilder::new_with_web_context(&mut web_ctx)
                             .with_url("about:blank")
                             .with_bounds(rect)
                             .with_user_agent(DEFAULT_USER_AGENT)
-                            .with_focused(true)
-                            .build_as_child(&window)
+                            .with_focused(true);
+                        // Khôi phục localStorage đã lưu (chạy trước JS của trang).
+                        if let Some(js) = cookies.local_storage_script(&domain) {
+                            builder = builder.with_initialization_script(js);
+                        }
+                        match builder.build_as_child(&window)
                         {
                             Ok(wv) => {
                                 seed_webview_cookies(&wv, &url, &domain, &cookies, true);
@@ -1058,8 +1098,11 @@ mod imp {
                             let cookies = wv.cookies_for_url(&target_url).unwrap_or_default();
                             let (js_tx, js_rx) = oneshot::channel();
                             let sender = Mutex::new(Some(js_tx));
+                            let probe_script = format!(
+                                "JSON.stringify({{title:document.title||'',url:location.href||'',ua:navigator.userAgent||'',htmlLen:(document.documentElement?document.documentElement.innerHTML.length:0),text:(document.body?document.body.innerText.slice(0,2500):''),ls:{DUMP_LOCAL_STORAGE_JS}}})"
+                            );
                             let _ = wv.evaluate_script_with_callback(
-                                "JSON.stringify({title:document.title||'',url:location.href||'',ua:navigator.userAgent||'',htmlLen:(document.documentElement?document.documentElement.innerHTML.length:0),text:(document.body?document.body.innerText.slice(0,2500):'')})",
+                                &probe_script,
                                 move |res| {
                                     if let Some(tx) = sender.lock().unwrap().take() {
                                         let _ = tx.send(res);
@@ -1101,12 +1144,15 @@ mod imp {
                             position: Position::Physical(PhysicalPosition::new(0, 0)),
                             size: Size::Physical(PhysicalSize::new(1280, 840)),
                         };
-                        match WebViewBuilder::new_with_web_context(&mut web_ctx)
+                        let mut builder = WebViewBuilder::new_with_web_context(&mut web_ctx)
                             .with_url("about:blank")
                             .with_bounds(rect)
                             .with_visible(false)
-                            .with_user_agent(DEFAULT_USER_AGENT)
-                            .build_as_child(&window)
+                            .with_user_agent(DEFAULT_USER_AGENT);
+                        if let Some(js) = cookies.local_storage_script(&domain) {
+                            builder = builder.with_initialization_script(js);
+                        }
+                        match builder.build_as_child(&window)
                         {
                             Ok(wv) => {
                                 seed_webview_cookies(&wv, &url, &domain, &cookies, false);

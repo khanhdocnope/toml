@@ -42,7 +42,12 @@ pub struct Wave1State {
 #[derive(Debug, Deserialize)]
 pub struct SaveCookiesRequest {
     pub domain: String,
+    /// Cookies (JSON / Netscape). Có thể bỏ trống nếu chỉ lưu localStorage.
+    #[serde(default)]
     pub content: Value,
+    /// localStorage (JSON `{key: value}` hoặc mảng `[{name, value}]`), dạng chuỗi hoặc object.
+    #[serde(default)]
+    pub local_storage: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -320,10 +325,20 @@ async fn post_cookies(
     let store = state.cookies.clone();
     let domain = req.domain;
     let content_str = match req.content {
+        Value::Null => String::new(),
         Value::String(s) => s,
         other => other.to_string(),
     };
-    match tokio::task::spawn_blocking(move || store.save_cookies_text(&domain, &content_str)).await {
+    let ls_str = match req.local_storage {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s),
+        Some(other) => Some(other.to_string()),
+    };
+    match tokio::task::spawn_blocking(move || {
+        store.save_bundle(&domain, &content_str, ls_str.as_deref())
+    })
+    .await
+    {
         Ok(Ok(summary)) => {
             state.browser_pool.invalidate_context(&summary.domain).await;
             (StatusCode::OK, Json(summary)).into_response()
@@ -736,6 +751,49 @@ mod tests {
             by_id["series-no-cover"]["cover_url"],
             "/api/downloads/series-no-cover/chapter-001/001.png"
         );
+    }
+
+    #[tokio::test]
+    async fn api_cookies_save_local_storage_only_and_list_delete() {
+        let (base_url, _tmp, _dl_dir) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+
+        // Chỉ localStorage (không cookies): dán JSON dạng {...localStorage}.
+        let res = client
+            .post(format!("{base_url}/api/cookies"))
+            .json(&json!({"domain": "https://www.ls.test/x", "local_storage": "{\"token\":\"SECRET_JWT\",\"n\":1}"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 200);
+        let saved: Value = res.json().await.unwrap();
+        assert_eq!(saved["count"], 0);
+        assert_eq!(saved["local_storage_count"], 2);
+
+        // Liệt kê: có domain, có số mục, không lộ giá trị.
+        let res = client.get(format!("{base_url}/api/cookies")).send().await.unwrap();
+        let body = res.text().await.unwrap();
+        assert!(!body.contains("SECRET_JWT"));
+        let list: Vec<Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["domain"], "ls.test");
+        assert_eq!(list[0]["local_storage_count"], 2);
+
+        // Cả hai rỗng -> 400.
+        let res = client
+            .post(format!("{base_url}/api/cookies"))
+            .json(&json!({"domain": "empty.test", "content": ""}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 400);
+
+        // Xoá domain xoá luôn localStorage.
+        let res = client.delete(format!("{base_url}/api/cookies/ls.test")).send().await.unwrap();
+        assert_eq!(res.status().as_u16(), 200);
+        let res = client.get(format!("{base_url}/api/cookies")).send().await.unwrap();
+        let list: Vec<Value> = res.json().await.unwrap();
+        assert!(list.is_empty());
     }
 
     #[tokio::test]

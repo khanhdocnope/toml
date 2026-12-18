@@ -216,10 +216,12 @@ export const api = {
     return request('/api/cookies');
   },
 
-  saveCookies(domain, content) {
+  saveCookies(domain, content, localStorage = '') {
+    const body = { domain, content };
+    if (localStorage) body.local_storage = localStorage;
     return request('/api/cookies', {
       method: 'POST',
-      body: JSON.stringify({ domain, content }),
+      body: JSON.stringify(body),
     });
   },
 

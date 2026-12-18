@@ -80,6 +80,7 @@ export function mountSettingsView(container) {
   let draft = null;
   let cookieDomain = '';
   let cookieContent = '';
+  let cookieLocalStorage = '';
   let loading = false;
   let saveBarEl = null;
 
@@ -570,6 +571,14 @@ export function mountSettingsView(container) {
     textareaCookie.value = cookieContent;
     textareaCookie.addEventListener('input', (e) => { cookieContent = e.target.value; });
 
+    const textareaLocalStorage = el('textarea', {
+      className: 'textarea',
+      placeholder: t('settings.localStoragePlaceholder'),
+      value: cookieLocalStorage,
+    });
+    textareaLocalStorage.value = cookieLocalStorage;
+    textareaLocalStorage.addEventListener('input', (e) => { cookieLocalStorage = e.target.value; });
+
     const fileInput = el('input', {
       type: 'file',
       accept: '.json,.txt',
@@ -603,15 +612,17 @@ export function mountSettingsView(container) {
       onClick: async () => {
         const domain = inputCookieDomain.value.trim();
         const content = textareaCookie.value.trim();
-        if (!domain || !content) {
-          showToast({ type: 'warn', message: 'Nhập domain và nội dung cookies.' });
+        const localStorageText = textareaLocalStorage.value.trim();
+        if (!domain || (!content && !localStorageText)) {
+          showToast({ type: 'warn', message: t('settings.needCookiesOrLocalStorage') });
           return;
         }
         try {
-          await api.saveCookies(domain, content);
+          await api.saveCookies(domain, content, localStorageText);
           cookieDomain = '';
           cookieContent = '';
-          showToast({ type: 'ok', message: `Đã lưu cookies cho ${domain}` });
+          cookieLocalStorage = '';
+          showToast({ type: 'ok', message: `Đã lưu cookies/localStorage cho ${domain}` });
           await loadAll();
         } catch (err) {
           showToast({ type: 'err', message: err.message });
@@ -653,6 +664,7 @@ export function mountSettingsView(container) {
             el('tr', {}, [
               el('th', { text: t('settings.colDomain') }),
               el('th', { text: t('settings.colCookieCount') }),
+              el('th', { text: t('settings.colLocalStorage') }),
               el('th', { text: t('settings.colExpires') }),
               el('th', { text: '' }),
             ]),
@@ -661,6 +673,7 @@ export function mountSettingsView(container) {
             el('tr', {}, [
               el('td', { className: 'mono', text: c.domain }),
               el('td', { className: 'mono', text: String(c.count ?? 0) }),
+              el('td', { className: 'mono', text: String(c.local_storage_count ?? 0) }),
               el('td', { className: 'mono text-sm muted', text: c.expires ? formatDate(c.expires) : 'Session' }),
               el('td', { className: 'text-right' }, [
                 el('button', {
@@ -694,6 +707,8 @@ export function mountSettingsView(container) {
         btnVerifyBrowser,
       ]),
       textareaCookie,
+      el('p', { className: 'field-help', text: t('settings.localStorageGuide') }),
+      textareaLocalStorage,
       el('div', { className: 'table-scroll-wrap' }, [cookiesTable]),
     ]);
 

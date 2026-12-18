@@ -14,7 +14,7 @@ use chromiumoxide::cdp::browser_protocol::network::{
 use chromiumoxide::cdp::browser_protocol::target::CreateBrowserContextParams;
 use chromiumoxide::page::Page;
 use futures_util::StreamExt;
-use mangadl_cookies::CookieStore;
+use mangadl_cookies::{CookieStore, DUMP_LOCAL_STORAGE_JS, parse_local_storage_dump};
 use mangadl_core::AppPaths;
 use mangadl_core::errors::{AppError, ErrorCode};
 use mangadl_extractors::{build_cookie_header_for_url, get_domain_user_agent};
@@ -204,6 +204,17 @@ impl CdpPool {
         }
     }
 
+    /// Khôi phục localStorage đã lưu cho domain: script chạy trước JS của trang ở mọi lần điều hướng.
+    async fn install_saved_local_storage(&self, page: &Page, dom_key: &str, url_or_domain: &str) {
+        let script = self
+            .cookies
+            .local_storage_script(dom_key)
+            .or_else(|| self.cookies.local_storage_script(url_or_domain));
+        if let Some(script) = script {
+            let _ = page.evaluate_on_new_document(script).await;
+        }
+    }
+
     pub async fn persist_page_cookies(&self, page: &Page, url_or_domain: &str) {
         let dom_key = canonical_domain(url_or_domain);
         if dom_key.is_empty() || dom_key == "default" {
@@ -226,6 +237,16 @@ impl CdpPool {
             && !ua.trim().is_empty()
         {
             let _ = self.cookies.save_domain_user_agent(&dom_key, &ua);
+        }
+        // Trang có thể tự làm mới token trong localStorage: lưu lại để lần sau không mất đăng nhập.
+        // Chỉ nhận khi trang hiện tại thuộc đúng domain (parse_local_storage_dump kiểm host).
+        if let Ok(res) = page.evaluate_expression(DUMP_LOCAL_STORAGE_JS).await
+            && let Ok(raw) = res.into_value::<String>()
+        {
+            let items = parse_local_storage_dump(&raw, &dom_key);
+            if !items.is_empty() {
+                let _ = self.cookies.merge_local_storage(&dom_key, &items);
+            }
         }
     }
 
@@ -322,6 +343,7 @@ impl CdpPool {
                 let _ = page.execute(SetCookiesParams::new(cdp_cookies)).await;
             }
         }
+        self.install_saved_local_storage(&page, &dom_key, url_or_domain).await;
 
         let fetch_task = install_resource_filter(&page).await;
         Ok(DomainPageGuard {
@@ -438,6 +460,7 @@ impl CdpPool {
                     .await;
             }
         }
+        self.install_saved_local_storage(&page, &dom_key, url_or_domain).await;
 
         // Block only Font, Media & analytics trackers; NEVER block images
         let fetch_task = install_resource_filter(&page).await;
@@ -724,6 +747,10 @@ async fn run_interactive_loop(
         }
     }
 
+    if let Some(script) = cookies.local_storage_script(domain) {
+        let _ = page.evaluate_on_new_document(script).await;
+    }
+
     let _ = tokio::time::timeout(Duration::from_secs(35), page.goto(url)).await;
 
     let mut verified_ua = page
@@ -736,6 +763,7 @@ async fn run_interactive_loop(
 
     let deadline = Instant::now() + Duration::from_secs(timeout_sec.clamp(15, 600));
     let mut last_cookies = Vec::new();
+    let mut last_local_storage = mangadl_cookies::LocalStorageMap::new();
     let mut saw_clean_page = false;
     let mut closed_by_user = false;
     let _seen_targets: HashSet<String> = HashSet::new();
@@ -805,6 +833,15 @@ async fn run_interactive_loop(
             {
                 verified_ua = ua_now.trim().to_string();
             }
+            // Đăng nhập bằng token trong localStorage: lấy lại để lưu cùng cookies.
+            if let Ok(res) = tab.evaluate_expression(DUMP_LOCAL_STORAGE_JS).await
+                && let Ok(raw) = res.into_value::<String>()
+            {
+                let items = parse_local_storage_dump(&raw, domain);
+                if !items.is_empty() {
+                    last_local_storage = items;
+                }
+            }
         }
 
         tokio::time::sleep(Duration::from_millis(800)).await;
@@ -832,6 +869,9 @@ async fn run_interactive_loop(
     })?;
     if !verified_ua.is_empty() {
         let _ = cookies.save_domain_user_agent(domain, &verified_ua);
+    }
+    if !last_local_storage.is_empty() {
+        let _ = cookies.merge_local_storage(domain, &last_local_storage);
     }
 
     Ok(VerifyOutcome {
